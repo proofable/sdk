@@ -5,7 +5,7 @@ license: Apache-2.0
 compatibility: Requires a client that supports remote HTTP MCP servers and hosted OAuth.
 metadata:
   author: Proofable
-  version: "0.1.12"
+  version: "0.1.13"
   homepage: https://docs.proofable.me/mcp/setup
 ---
 
