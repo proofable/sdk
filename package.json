@@ -52,6 +52,11 @@
       "import": "./sign-in.js",
       "require": "./cjs/sign-in.cjs"
     },
+    "./pqc": {
+      "types": "./types.d.ts",
+      "import": "./pqc.js",
+      "require": "./cjs/pqc.cjs"
+    },
     "./sponsor": {
       "types": "./types.d.ts",
       "import": "./sponsor.js",
@@ -79,7 +84,7 @@
     "format": "prettier --write \"**/*.js\"",
     "build": "npm run build:widgets && npm run build:cjs",
     "build:widgets": "npx esbuild widgets/verify-gate/VerifyGate.jsx widgets/verify-gate/ProofBadge.jsx --bundle --platform=browser --format=esm --outdir=widgets/verify-gate/dist --jsx=automatic --legal-comments=none --external:react --external:react-dom --external:react/jsx-runtime --external:@proofable/sdk/client --external:@proofable/sdk/utils",
-    "build:cjs": "npx esbuild index.js client.js utils.js errors.js gates.js runtime-mount.js runtime-adapters.js sponsor.js sign-in.js brand-mark.js --bundle --platform=node --format=cjs --outdir=cjs --out-extension:.js=.cjs --legal-comments=none --external:ethers --external:@zkpassport/sdk --external:react --external:react-dom --external:react/jsx-runtime",
+    "build:cjs": "npx esbuild index.js client.js utils.js errors.js gates.js runtime-mount.js runtime-adapters.js sponsor.js sign-in.js brand-mark.js pqc.js --bundle --platform=node --format=cjs --outdir=cjs --out-extension:.js=.cjs --legal-comments=none --external:ethers --external:@zkpassport/sdk --external:react --external:react-dom --external:react/jsx-runtime",
     "prepack": "npm run build",
     "prepublishOnly": "npm run lint && npm test",
     "proofable": "node cli/proofable.mjs"
@@ -170,6 +175,7 @@
     "sponsor.js",
     "sign-in.js",
     "brand-mark.js",
+    "pqc.js",
     "runtime-mount.js",
     "runtime-adapters.js",
     "cjs/**",

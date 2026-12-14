@@ -194,6 +194,26 @@ A terminal that is not signed in gets a browser link instead.
 
 `mount` writes an agent you already have into this project for another tool. Setup steps: [docs.proofable.me/mcp/setup](https://docs.proofable.me/mcp/setup).
 
+## Verify a post-quantum envelope offline
+
+`@proofable/sdk/pqc` signs and verifies CAIP-380 envelopes with FIPS 204 ML-DSA-65, registered as COSE algorithm `-49` (RFC 9964), on Node's built-in `node:crypto`. It is a Node-only entry, so browser bundles never load it.
+
+```js
+import {
+  generateMlDsa65KeyPair,
+  signPortableProofEnvelopeMlDsa65,
+  verifyPortableProofEnvelopeMlDsa65,
+} from '@proofable/sdk/pqc';
+
+const { privateKey } = generateMlDsa65KeyPair();
+const signed = signPortableProofEnvelopeMlDsa65(envelope, privateKey);
+const result = verifyPortableProofEnvelopeMlDsa65(signed);
+
+result.valid; // true, and result.computedQHash matches signed.qHash
+```
+
+The post-quantum signature sits outside the CAIP-380 canonical subset, so `qHash` stays byte-identical when you add, rotate, or retire a signature family. A verifier that requires the profile rejects a classical-only envelope, a mismatched `alg`, and a key ID that does not match the public key. Call `requireMlDsa65Profile(envelope)` when you want a thrown error instead of a soft result.
+
 ## Core methods
 
 | Method | Use it for |

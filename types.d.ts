@@ -1791,3 +1791,72 @@ declare module '@proofable/sdk/brand-mark' {
   export const PROOFABLE_COMPANY_LOGO_DARK_URL: string;
   export const PROOFABLE_DEFAULT_OG_IMAGE_URL: string;
 }
+
+declare module '@proofable/sdk/pqc' {
+  import type { KeyObject } from 'node:crypto';
+
+  export const ML_DSA_65_PROFILE: 'ml-dsa-65';
+  export const ML_DSA_65_COSE_ALG: -49;
+  export const ML_DSA_65_JWK_KTY: 'AKP';
+  export const ML_DSA_65_JWK_ALG: 'ML-DSA-65';
+  export const ML_DSA_65_NODE_ALGORITHM: 'ml-dsa-65';
+  export const ML_DSA_65_PUBLIC_KEY_BYTES: 1952;
+  export const ML_DSA_65_SIGNATURE_BYTES: 3309;
+  export const PQC_SIGNATURES_FIELD: 'pqSignatures';
+
+  export interface MlDsa65PublicJwk {
+    kty: 'AKP';
+    alg: 'ML-DSA-65';
+    pub: string;
+  }
+
+  export interface MlDsa65Signature {
+    profile: string;
+    alg: number;
+    kid: string;
+    publicKey: MlDsa65PublicJwk;
+    signature: string;
+  }
+
+  export interface MlDsa65PortableProofEnvelope {
+    [key: string]: unknown;
+    pqSignatures?: MlDsa65Signature[];
+  }
+
+  export interface MlDsa65VerifyResult {
+    valid: boolean;
+    profile: string;
+    profileMatched: boolean;
+    qHashValid: boolean;
+    keyIdValid: boolean;
+    signatureValid: boolean;
+    downgradeRejected: boolean;
+    computedQHash: string | null;
+    kid: string | null;
+    errors: string[];
+  }
+
+  export interface MlDsa65VerifyOptions {
+    requireProfile?: string;
+    expectedKid?: string;
+  }
+
+  export function computePortableProofQHash(envelope: unknown): string;
+  export function portableProofSigningMessage(envelope: unknown): string;
+  export function generateMlDsa65KeyPair(): { publicKey: KeyObject; privateKey: KeyObject };
+  export function exportMlDsa65PublicJwk(publicKey: KeyObject): MlDsa65PublicJwk;
+  export function importMlDsa65PublicJwk(jwk: MlDsa65PublicJwk): KeyObject;
+  export function mlDsa65KeyId(jwk: MlDsa65PublicJwk): string;
+  export function exportMlDsa65PrivateKey(privateKey: KeyObject): string;
+  export function importMlDsa65PrivateKey(encoded: string): KeyObject;
+  export function signPortableProofEnvelopeMlDsa65<T extends MlDsa65PortableProofEnvelope>(
+    envelope: T,
+    privateKey: KeyObject,
+    options?: { publicKey?: KeyObject }
+  ): T & { qHash: string; pqSignatures: MlDsa65Signature[] };
+  export function verifyPortableProofEnvelopeMlDsa65(
+    envelope: unknown,
+    options?: MlDsa65VerifyOptions
+  ): MlDsa65VerifyResult;
+  export function requireMlDsa65Profile(envelope: unknown, options?: MlDsa65VerifyOptions): MlDsa65VerifyResult;
+}
