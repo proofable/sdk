@@ -9,6 +9,8 @@ Product release notes: [docs.proofable.me/changelog](https://docs.proofable.me/c
 
 ## [Unreleased]
 
+## [0.1.15] - 2026-12-14
+
 ### Added
 
 - **`@proofable/sdk/pqc` signs and verifies CAIP-380 envelopes with FIPS 204 ML-DSA-65.** The profile uses the RFC 9964 AKP key type and COSE algorithm `-49` on Node's built-in `node:crypto`, works offline, and leaves the SHAKE-256 `qHash` byte-identical across EIP-191, Ed25519, and ML-DSA-65 signatures. A verifier that requires the profile rejects a classical-only envelope and a mismatched algorithm or key ID.
