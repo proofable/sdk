@@ -13,7 +13,7 @@ Product release notes: [docs.proofable.me/changelog](https://docs.proofable.me/c
 
 ### Added
 
-- **`@proofable/sdk/pqc` signs and verifies CAIP-380 envelopes with FIPS 204 ML-DSA-65.** The profile uses the RFC 9964 AKP key type and COSE algorithm `-49` on Node's built-in `node:crypto`, works offline, and leaves the SHAKE-256 `qHash` byte-identical across EIP-191, Ed25519, and ML-DSA-65 signatures. A verifier that requires the profile rejects a classical-only envelope and a mismatched algorithm or key ID.
+- **`@proofable/sdk/pqc` signs and verifies CAIP-380 envelopes with FIPS 204 ML-DSA-65.** The profile uses the RFC 9964 AKP key type and COSE algorithm `-49` on Node's built-in `node:crypto`, works offline, and leaves the SHAKE-256 `qHash` identical across EIP-191, Ed25519, and ML-DSA-65 signatures. A verifier that requires the profile rejects a classical-only envelope and a mismatched algorithm or key ID.
 
 ## [0.1.14] - 2026-11-16
 
@@ -223,7 +223,8 @@ The `@proofable/sdk` package continues the line published as `@neus/sdk`. The no
 | [1.1.0](https://www.npmjs.com/package/@neus/sdk/v/1.1.0) | 2026-05-26 | First public SDK release on npm: OAuth-first setup, the CLI, public MCP tools including encrypted Vault secrets, and the Claude Code plugin with the trust workflow skill. |
 | [1.0.12](https://www.npmjs.com/package/@neus/sdk/v/1.0.12) | 2026-05-26 | First `@neus/sdk` release with the hosted MCP CLI (`neus setup`, `neus auth`, import/export) and the OAuth browser flow. |
 
-[Unreleased]: https://github.com/proofable/sdk/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/proofable/sdk/compare/v0.1.15...HEAD
+[0.1.15]: https://github.com/proofable/sdk/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/proofable/sdk/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/proofable/sdk/compare/v0.1.12...v0.1.13
 [0.1.12]: https://github.com/proofable/sdk/compare/v0.1.11...v0.1.12
