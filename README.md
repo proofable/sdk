@@ -1,15 +1,17 @@
 # Proofable SDK
 
-Every AI tool you use knows your work and follows your rules, with a receipt for every action.
+Own your intelligence in every app, agent, and runtime.
 
-`@proofable/sdk` and the `proofable` CLI connect your apps and agents to it.
+`@proofable/sdk` and the `proofable` CLI give every AI agent owner-bound identity, portable memory that cuts token burn 11x, vault-isolated keys across 1,700+ apps, pre-call spend and permission limits, reusable zero-cost verification gates, and offline CAIP-380 + FIPS 204 ML-DSA-65 receipts.
 
 [![npm](https://img.shields.io/npm/v/%40proofable%2Fsdk?label=%40proofable%2Fsdk&color=98C0EF)](https://www.npmjs.com/package/%40proofable%2Fsdk)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
 
+Measured on open benchmarks: 62% fewer landed prompt injections on AgentDojo (0 of 6 data-theft leaks), 77 of 77 on PrecisionMemBench, 48 of 48 on AgentGovBench, 3.3x cheaper multi-agent handoffs ($0.024 vs $0.078), and 14 of 14 offline classical + ML-DSA-65 audit checks. [Benchmarks](https://docs.proofable.me/benchmark) | [Enterprise audit packet](https://docs.proofable.me/enterprise)
+
 ## Start here
 
-Bring the agent you already run. Proofable gives it an ID tied to you and a list of what it may do.
+Register an existing agent under your profile with scoped permissions, spend caps, and a verifiable receipt on every run.
 
 Requires Node.js 20 or later.
 
