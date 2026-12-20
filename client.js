@@ -436,7 +436,17 @@ export class ProofableClient {
     };
 
     if (typeof this.config.apiKey === 'string' && this.config.apiKey.trim().length > 0) {
-      this.defaultHeaders['Authorization'] = `Bearer ${this.config.apiKey.trim()}`;
+      const token = this.config.apiKey.trim();
+      this.defaultHeaders['Authorization'] = `Bearer ${token}`;
+      // TEMPORARY WORKAROUND, NOT FINAL ARCHITECTURE.
+      // Production protocol is frozen for AAIF Round 2 through 8 Jan 2027, and server.js:1307
+      // gates OAuth mcp_access JWT verification behind X-Proofable-Mcp. Attach it on
+      // server-side JWT bearer calls only, never in browsers where CORS allowlists omit
+      // X-Proofable-Mcp. Remove after protocol fix/oauth-rest-auth-middleware ships.
+      const isJwtBearer = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token);
+      if (isJwtBearer && typeof window === 'undefined') {
+        this.defaultHeaders['X-Proofable-Mcp'] = 'true';
+      }
     }
     if (typeof this.config.appId === 'string' && this.config.appId.trim().length > 0) {
       this.defaultHeaders['X-Neus-App'] = this.config.appId.trim();

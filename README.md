@@ -7,7 +7,7 @@ Own your intelligence in every app, agent, and runtime.
 [![npm](https://img.shields.io/npm/v/%40proofable%2Fsdk?label=%40proofable%2Fsdk&color=98C0EF)](https://www.npmjs.com/package/%40proofable%2Fsdk)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](./LICENSE)
 
-Measured on open benchmarks: 62% fewer landed prompt injections on AgentDojo (0 of 6 data-theft leaks), 77 of 77 on PrecisionMemBench, 48 of 48 on AgentGovBench, 3.3x cheaper multi-agent handoffs ($0.024 vs $0.078), and 14 of 14 offline classical + ML-DSA-65 audit checks. [Benchmarks](https://docs.proofable.me/benchmark) | [Enterprise audit packet](https://docs.proofable.me/enterprise)
+Measured on open benchmarks: 62% fewer landed prompt injections on AgentDojo (0 of 6 data-theft leaks), 77 of 77 on PrecisionMemBench, 48 of 48 on AgentGovBench, 3.3x cheaper multi-agent handoffs ($0.024 vs $0.078), and offline classical + ML-DSA-65 verification. [Benchmarks](https://docs.proofable.me/benchmark) | [Enterprise audit packet](https://docs.proofable.me/enterprise)
 
 ## Start here
 
@@ -105,7 +105,7 @@ const turn = await person.agentChat({
 });
 ```
 
-**Sign-in.** `start()` with no `clientId` registers your callback with Proofable and returns the id; store it with your app's settings and pass it on every later instance. Refresh with `signIn.refresh(tokens.refreshToken)` before the token expires.
+**Sign-in.** `start()` with no `clientId` registers your callback with Proofable and returns the id; store it with your app's settings and pass it on every later instance. Local development supports RFC 8252 loopback callbacks with an explicit port (`http://localhost:3000/proofable/callback`). Run token exchange, `me()`, and `agentChat()` from your backend server, and refresh with `signIn.refresh(tokens.refreshToken)` before the token expires.
 
 **Who pays.** Your app does. Turn it on once, signed in as yourself:
 

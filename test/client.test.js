@@ -47,6 +47,19 @@ describe('ProofableClient', () => {
       expect(originClient.defaultHeaders.Origin).toBe('https://app.example');
       expect(originClient.defaultHeaders['X-Client-Origin']).toBe('https://app.example');
     });
+
+    it('attaches X-Proofable-Mcp for server-side OAuth JWT bearers only (not profile keys)', () => {
+      const jwtClient = new ProofableClient({
+        enableLogging: false,
+        apiKey: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig_part'
+      });
+      const keyClient = new ProofableClient({
+        enableLogging: false,
+        apiKey: 'npk_live_example_profile_key'
+      });
+      expect(jwtClient.defaultHeaders['X-Proofable-Mcp']).toBe('true');
+      expect(keyClient.defaultHeaders['X-Proofable-Mcp']).toBeUndefined();
+    });
   });
 
   describe('verify()', () => {

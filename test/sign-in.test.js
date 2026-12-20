@@ -8,9 +8,13 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 describe('ProofableSignIn', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('needs an https callback on your site', () => {
+  it('needs an https callback or RFC 8252 loopback http callback with an explicit port', () => {
     expect(() => new ProofableSignIn({ redirectUri: 'http://everyone.team/cb' })).toThrow(ValidationError);
+    expect(() => new ProofableSignIn({ redirectUri: 'http://localhost/cb' })).toThrow(ValidationError);
+    expect(() => new ProofableSignIn({ redirectUri: 'https://everyone.team/cb#frag' })).toThrow(ValidationError);
     expect(() => new ProofableSignIn({})).toThrow(ValidationError);
+    expect(new ProofableSignIn({ redirectUri: 'http://localhost:3000/auth/callback' }).redirectUri).toBe('http://localhost:3000/auth/callback');
+    expect(new ProofableSignIn({ redirectUri: 'http://127.0.0.1:4321/callback' }).redirectUri).toBe('http://127.0.0.1:4321/callback');
   });
 
   it('registers the callback once, then sends the person to Proofable with PKCE', async () => {
