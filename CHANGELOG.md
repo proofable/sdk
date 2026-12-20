@@ -9,6 +9,13 @@ Product release notes: [docs.proofable.me/changelog](https://docs.proofable.me/c
 
 ## [Unreleased]
 
+## [0.1.16] - 2026-12-19
+
+### Fixed
+
+- **`ProofableSignIn` supports local development on loopback HTTP callbacks.** Callbacks on `localhost`, `127.0.0.1`, and `[::1]` with an explicit port work out of the box (RFC 8252) without needing a tunnel while non-loopback `http:` URLs, credentials, and fragments remain rejected.
+- **Server-side `ProofableClient` calls work directly with `ProofableSignIn` OAuth tokens.** Authenticated server calls including `agentChat()`, `getUsage()`, `verify()`, and private or self-scoped `proofs/check` now succeed with OAuth access tokens while leaving browser CORS headers untouched.
+
 ## [0.1.15] - 2026-12-14
 
 ### Added
@@ -223,7 +230,8 @@ The `@proofable/sdk` package continues the line published as `@neus/sdk`. The no
 | [1.1.0](https://www.npmjs.com/package/@neus/sdk/v/1.1.0) | 2026-05-26 | First public SDK release on npm: OAuth-first setup, the CLI, public MCP tools including encrypted Vault secrets, and the Claude Code plugin with the trust workflow skill. |
 | [1.0.12](https://www.npmjs.com/package/@neus/sdk/v/1.0.12) | 2026-05-26 | First `@neus/sdk` release with the hosted MCP CLI (`neus setup`, `neus auth`, import/export) and the OAuth browser flow. |
 
-[Unreleased]: https://github.com/proofable/sdk/compare/v0.1.15...HEAD
+[Unreleased]: https://github.com/proofable/sdk/compare/v0.1.16...HEAD
+[0.1.16]: https://github.com/proofable/sdk/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/proofable/sdk/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/proofable/sdk/compare/v0.1.13...v0.1.14
 [0.1.13]: https://github.com/proofable/sdk/compare/v0.1.12...v0.1.13
