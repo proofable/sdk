@@ -52,10 +52,21 @@ function normalizeTokens(json) {
   };
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]', 'localhost']);
+
+function isValidSignInRedirect(url) {
+  if (!url || url.username || url.password || url.hash) return false;
+  if (url.protocol === 'https:') return true;
+  if (url.protocol === 'http:') {
+    return LOOPBACK_HOSTS.has(url.hostname) && Boolean(url.port);
+  }
+  return false;
+}
+
 export class ProofableSignIn {
   /**
    * @param {object} options
-   * @param {string} options.redirectUri   where Proofable sends the person back, an https URL on your site
+   * @param {string} options.redirectUri   where Proofable sends the person back, an https URL on your site (or RFC 8252 loopback http://localhost:<port>/... for local dev)
    * @param {string} [options.clientId]    the client id `register()` gave you; omit it and `start()` registers once per instance
    * @param {string} [options.scope]       defaults to the person's profile and records with a refresh token; add `proofable:secrets` only if your app needs their vault
    * @param {string} [options.issuer]      defaults to https://proofable.me
@@ -70,8 +81,12 @@ export class ProofableSignIn {
     } catch {
       parsed = null;
     }
-    if (!parsed || parsed.protocol !== 'https:') {
-      throw new ValidationError('redirectUri must be an https URL on your site', 'redirectUri', options.redirectUri);
+    if (!isValidSignInRedirect(parsed)) {
+      throw new ValidationError(
+        'redirectUri must be an https URL on your site, or a loopback http URL with an explicit port for local development',
+        'redirectUri',
+        options.redirectUri
+      );
     }
     this.redirectUri = redirectUri;
     this.clientId = options.clientId ? String(options.clientId).trim() : null;
