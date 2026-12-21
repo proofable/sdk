@@ -1,7 +1,7 @@
 {
   "name": "@proofable/sdk",
   "version": "0.1.16",
-  "description": "SDK and CLI for verification gates, reusable proof, and agent permissions.",
+  "description": "SDK and CLI for verification gates, shared agent memory, permissions, and proof.",
   "bin": {
     "proofable": "cli/proofable.mjs"
   },
@@ -105,6 +105,12 @@
     "portable-proof",
     "caip-380",
     "mcp",
+    "agent-memory",
+    "agent-governance",
+    "agent-audit",
+    "ai-governance",
+    "post-quantum",
+    "ml-dsa",
     "react"
   ],
   "author": "Proofable",
