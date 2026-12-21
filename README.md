@@ -9,6 +9,8 @@ Own your intelligence in every app, agent, and runtime.
 
 Measured on open benchmarks: 62% fewer landed prompt injections on AgentDojo (0 of 6 data-theft leaks), 77 of 77 on PrecisionMemBench, 48 of 48 on AgentGovBench, 3.3x cheaper multi-agent handoffs ($0.024 vs $0.078), and offline classical + ML-DSA-65 verification. [Benchmarks](https://docs.proofable.me/benchmark) | [Enterprise audit packet](https://docs.proofable.me/enterprise)
 
+Specifications: [CAIP-380](https://standards.chainagnostic.org/CAIPs/caip-380) | [IETF draft-leal-portable-proof-00](https://datatracker.ietf.org/doc/draft-leal-portable-proof/) | [Whitepaper (DOI)](https://doi.org/10.5281/zenodo.25464357)
+
 ## Start here
 
 Register an existing agent under your profile with scoped permissions, spend caps, and a verifiable receipt on every run.
