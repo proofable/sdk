@@ -234,10 +234,80 @@ function addressFromPkhDid(did) {
   return did.slice(did.lastIndexOf(':') + 1) || null;
 }
 
+function normalizeTrustedSignerSet(options = {}) {
+  const rawList = [];
+  if (options.expectedSigner !== undefined) rawList.push(options.expectedSigner);
+  if (options.expectedDid !== undefined) rawList.push(options.expectedDid);
+  if (Array.isArray(options.trustedSigners)) {
+    rawList.push(...options.trustedSigners);
+  } else if (options.trustedSigners !== undefined) {
+    rawList.push(options.trustedSigners);
+  }
+  const hasFilter =
+    options.expectedSigner !== undefined ||
+    options.expectedDid !== undefined ||
+    options.trustedSigners !== undefined;
+
+  const normalized = new Set();
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (/^0x[a-fA-F0-9]{40}$/.test(trimmed)) {
+      normalized.add(trimmed.toLowerCase());
+    } else if (/^did:pkh:eip155:/i.test(trimmed)) {
+      normalized.add(trimmed.toLowerCase());
+      const addr = addressFromPkhDid(trimmed);
+      if (addr) normalized.add(addr.toLowerCase());
+    } else {
+      normalized.add(trimmed);
+      const addr = addressFromPkhDid(trimmed);
+      if (addr) normalized.add(addr);
+    }
+  }
+  return { hasFilter, normalized };
+}
+
+function matchesTrustedSigner(signerValue, didValue, normalizedSet) {
+  const candidates = [];
+  if (typeof signerValue === 'string' && signerValue.trim()) {
+    const s = signerValue.trim();
+    candidates.push(/^0x[a-fA-F0-9]{40}$/.test(s) ? s.toLowerCase() : s);
+  }
+  if (typeof didValue === 'string' && didValue.trim()) {
+    const d = didValue.trim();
+    candidates.push(/^did:pkh:eip155:/i.test(d) ? d.toLowerCase() : d);
+  }
+  return candidates.some((c) => normalizedSet.has(c));
+}
+
+function parseEnvelopeContentObject(envelope) {
+  const content = envelope?.data?.content;
+  if (content && typeof content === 'object' && !Array.isArray(content)) {
+    return content;
+  }
+  if (typeof content === 'string') {
+    try {
+      const parsed = JSON.parse(content);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /**
  * Verify a portable proof without calling Proofable.
  * EOA and Ed25519 signatures are fully offline. Smart-account signatures return
  * `requiresChainState` unless a provider is supplied for an EIP-1271 lookup.
+ *
+ * Fail-closed options:
+ * - `trustedSigners` / `expectedSigner` / `expectedDid`: require the verified
+ *   signer (address or did:pkh) to match an authorized signer.
+ * - `requireFresh`: fail when the envelope timestamp is outside `maxAgeMs`.
  */
 export async function verifyPortableProofEnvelope(envelope, options = {}) {
   const errors = [];
@@ -245,7 +315,13 @@ export async function verifyPortableProofEnvelope(envelope, options = {}) {
   try {
     computedQHash = computePortableProofQHash(envelope);
   } catch (error) {
-    return { valid: false, qHashValid: false, signatureValid: false, errors: [error.message] };
+    return {
+      valid: false,
+      qHashValid: false,
+      signatureValid: false,
+      signerAuthorized: false,
+      errors: [error.message]
+    };
   }
 
   const qHashValid = typeof envelope.qHash === 'string' &&
@@ -258,7 +334,15 @@ export async function verifyPortableProofEnvelope(envelope, options = {}) {
     : addressFromPkhDid(envelope.did);
   if (!walletAddress) {
     errors.push('did must be a did:pkh identifier');
-    return { valid: false, qHashValid, didValid: false, signatureValid: false, computedQHash, errors };
+    return {
+      valid: false,
+      qHashValid,
+      didValid: false,
+      signatureValid: false,
+      signerAuthorized: false,
+      computedQHash,
+      errors
+    };
   }
   const chainContext = envelope.chain ?? envelope.chainId;
   const expectedDid = deriveDid(walletAddress, chainContext);
@@ -315,28 +399,253 @@ export async function verifyPortableProofEnvelope(envelope, options = {}) {
       requiresChainState = true;
     }
 
-    if (!signatureValid && options.provider && evmError) {
-      errors.push(`EVM signature verification failed: ${evmError.message}`);
+    if (!signatureValid) {
+      if (evmError) {
+        errors.push(`EVM signature verification failed: ${evmError.message}`);
+      } else if (signer && signer.toLowerCase() !== walletAddress.toLowerCase()) {
+        errors.push(`EVM signature recovered ${signer}, expected ${walletAddress}`);
+      } else {
+        errors.push('signature is invalid');
+      }
     }
   }
 
-  if (!signatureValid && !requiresChainState) errors.push('signature is invalid');
+  if (!signatureValid && errors.length === 0) errors.push('signature is invalid');
+
+  const { hasFilter, normalized } = normalizeTrustedSignerSet(options);
+  let signerAuthorized = true;
+  if (hasFilter) {
+    if (normalized.size === 0) {
+      signerAuthorized = false;
+      errors.push('trustedSigners must not be empty');
+    } else {
+      const envelopeMatches = matchesTrustedSigner(walletAddress, envelope.did, normalized);
+      const recoveredMatches = signatureValid && matchesTrustedSigner(signer, envelope.did, normalized);
+      signerAuthorized = envelopeMatches && recoveredMatches;
+      if (!signerAuthorized) {
+        errors.push(`signer ${signer || walletAddress} is not in trustedSigners`);
+      }
+    }
+  }
+
   const now = Number.isFinite(options.now) ? options.now : Date.now();
   const maxAgeMs = Number.isFinite(options.maxAgeMs) ? options.maxAgeMs : 300_000;
   const maxFutureMs = Number.isFinite(options.maxFutureMs) ? options.maxFutureMs : 60_000;
   const ageMs = now - envelope.signedTimestamp;
   const fresh = ageMs <= maxAgeMs && ageMs >= -maxFutureMs;
+  const freshnessValid = options.requireFresh === true ? fresh : true;
+  if (!freshnessValid) {
+    errors.push('envelope timestamp is outside freshness window');
+  }
 
   return {
-    valid: qHashValid && didValid && signatureValid,
+    valid: qHashValid && didValid && signatureValid && signerAuthorized && freshnessValid,
     qHashValid,
     didValid,
     signatureValid,
+    signerAuthorized,
     requiresChainState,
     computedQHash,
     signer,
     fresh,
     ageMs,
+    errors
+  };
+}
+
+/**
+ * Verify a bundle of Portable Proof authority decisions and terminal job receipts
+ * fail-closed offline.
+ *
+ * Fails closed if:
+ * - `trustedSigners` is missing or empty (unless `allowUntrustedSigners: true`),
+ * - any envelope fails cryptographic or signer authorization checks,
+ * - any terminal `agent-job` receipt lacks a verified `ALLOW` dispatch decision
+ *   in the same bundle, or links to a `STEP_UP` decision without either a
+ *   non-executing refusal (`cancelled` / `denied` with no execution `result`) or
+ *   a verified approval resolution envelope (`approvalDecisionQHash`) in the same
+ *   bundle, or
+ * - any linked receipt or approval resolution disagrees on `agentId`,
+ *   `agentWallet`, `jobId`, or `authorityDecisionQHash`.
+ */
+export async function verifyAuthorityBundle(envelopes, options = {}) {
+  const errors = [];
+  if (!Array.isArray(envelopes) || envelopes.length === 0) {
+    return {
+      valid: false,
+      envelopeCount: 0,
+      decisionCount: 0,
+      receiptCount: 0,
+      linkedReceiptCount: 0,
+      results: [],
+      errors: ['authority bundle must be a non-empty array of envelopes']
+    };
+  }
+
+  const allowUntrusted = options.allowUntrustedSigners === true;
+  const { hasFilter, normalized } = normalizeTrustedSignerSet(options);
+  if (!allowUntrusted && (!hasFilter || normalized.size === 0)) {
+    return {
+      valid: false,
+      envelopeCount: envelopes.length,
+      decisionCount: 0,
+      receiptCount: 0,
+      linkedReceiptCount: 0,
+      results: [],
+      errors: ['trustedSigners is required for fail-closed bundle verification']
+    };
+  }
+
+  const verifyOptions = { ...options };
+  const results = [];
+  const decisionsByQHash = new Map();
+  const approvalsByQHash = new Map();
+  const receipts = [];
+
+  for (let index = 0; index < envelopes.length; index += 1) {
+    const envelope = envelopes[index];
+    const result = await verifyPortableProofEnvelope(envelope, verifyOptions);
+    const content = parseEnvelopeContentObject(envelope);
+    const kind = content?.kind || null;
+    results.push({ index, qHash: envelope?.qHash || null, kind, ...result });
+
+    if (!result.valid) {
+      errors.push(`envelope[${index}] (${envelope?.qHash || 'unknown'}) failed: ${result.errors.join('; ')}`);
+      continue;
+    }
+
+    if (kind === 'agent-job-authority-decision' || kind === 'agent-job-approval-decision') {
+      const record = {
+        index,
+        qHash: envelope.qHash,
+        kind,
+        action: content.action || null,
+        outcome: content.outcome || null,
+        decision: typeof content.decision === 'string' ? content.decision.trim().toLowerCase() : null,
+        jobId: typeof content.jobId === 'string' ? content.jobId.trim() : null,
+        authorityDecisionQHash: typeof content.authorityDecisionQHash === 'string'
+          ? content.authorityDecisionQHash.trim().toLowerCase()
+          : null,
+        agentId: content.agentId || null,
+        agentWallet: typeof content.agentWallet === 'string' ? content.agentWallet.toLowerCase() : null
+      };
+      const key = String(envelope.qHash).toLowerCase();
+      if (kind === 'agent-job-authority-decision') {
+        decisionsByQHash.set(key, record);
+      }
+      approvalsByQHash.set(key, record);
+    } else if (kind === 'agent-job') {
+      receipts.push({ index, qHash: envelope.qHash, content });
+    }
+  }
+
+  let linkedReceiptCount = 0;
+  for (const receipt of receipts) {
+    const ref = receipt.content.authorityDecisionQHash || receipt.content.decisionQHash || null;
+    if (typeof ref !== 'string' || !ref.trim()) {
+      errors.push(`receipt[${receipt.index}] (${receipt.qHash}) is missing authorityDecisionQHash`);
+      continue;
+    }
+    const decisionKey = ref.trim().toLowerCase();
+    const decision = decisionsByQHash.get(decisionKey);
+    if (!decision) {
+      errors.push(`receipt[${receipt.index}] (${receipt.qHash}) references missing or invalid decision ${ref}`);
+      continue;
+    }
+    if (decision.agentId && receipt.content.agentId !== decision.agentId) {
+      errors.push(`receipt[${receipt.index}] (${receipt.qHash}) agentId mismatch against decision ${ref}`);
+      continue;
+    }
+    const receiptWallet = typeof receipt.content.agentWallet === 'string'
+      ? receipt.content.agentWallet.toLowerCase()
+      : null;
+    if (decision.agentWallet && decision.agentWallet !== receiptWallet) {
+      errors.push(`receipt[${receipt.index}] (${receipt.qHash}) agentWallet mismatch against decision ${ref}`);
+      continue;
+    }
+    if (decision.outcome === 'ALLOW') {
+      linkedReceiptCount += 1;
+      continue;
+    }
+    if (decision.outcome === 'STEP_UP') {
+      const receiptStatus = typeof receipt.content.status === 'string'
+        ? receipt.content.status.trim().toLowerCase()
+        : '';
+      const hasExecutionResult = receipt.content.result !== undefined && receipt.content.result !== null;
+      if ((receiptStatus === 'cancelled' || receiptStatus === 'denied') && !hasExecutionResult) {
+        linkedReceiptCount += 1;
+        continue;
+      }
+
+      const approvalRef = receipt.content.approvalDecisionQHash || receipt.content.approvalQHash || null;
+      if (typeof approvalRef !== 'string' || !approvalRef.trim()) {
+        errors.push(
+          `receipt[${receipt.index}] (${receipt.qHash}) references unresolved STEP_UP ` +
+            `decision ${ref} without a verified approval resolution`
+        );
+        continue;
+      }
+      const approvalKey = approvalRef.trim().toLowerCase();
+      const approval = approvalsByQHash.get(approvalKey);
+      if (!approval || approvalKey === decisionKey) {
+        errors.push(
+          `receipt[${receipt.index}] (${receipt.qHash}) references missing or invalid ` +
+            `approval resolution ${approvalRef}`
+        );
+        continue;
+      }
+      const approvalApproved = approval.outcome === 'ALLOW' ||
+        approval.decision === 'approve' ||
+        approval.decision === 'approved';
+      if (!approvalApproved) {
+        const outcomeLabel = approval.outcome || approval.decision || 'unknown';
+        errors.push(
+          `receipt[${receipt.index}] (${receipt.qHash}) references non-approving STEP_UP ` +
+            `resolution ${approvalRef} (${outcomeLabel})`
+        );
+        continue;
+      }
+      if (approval.authorityDecisionQHash && approval.authorityDecisionQHash !== decisionKey) {
+        errors.push(
+          `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${approvalRef} ` +
+            `authorityDecisionQHash mismatch against decision ${ref}`
+        );
+        continue;
+      }
+      if (approval.jobId && receipt.content.jobId && approval.jobId !== receipt.content.jobId) {
+        errors.push(
+          `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${approvalRef} jobId mismatch`
+        );
+        continue;
+      }
+      if (approval.agentId && receipt.content.agentId !== approval.agentId) {
+        errors.push(
+          `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${approvalRef} agentId mismatch`
+        );
+        continue;
+      }
+      if (approval.agentWallet && approval.agentWallet !== receiptWallet) {
+        errors.push(
+          `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${approvalRef} agentWallet mismatch`
+        );
+        continue;
+      }
+      linkedReceiptCount += 1;
+      continue;
+    }
+
+    errors.push(
+      `receipt[${receipt.index}] (${receipt.qHash}) references disallowed decision ${ref} (${decision.outcome})`
+    );
+  }
+
+  return {
+    valid: errors.length === 0,
+    envelopeCount: envelopes.length,
+    decisionCount: decisionsByQHash.size,
+    receiptCount: receipts.length,
+    linkedReceiptCount,
+    results,
     errors
   };
 }
