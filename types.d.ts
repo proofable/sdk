@@ -426,17 +426,50 @@
 
   export function verifyPortableProofEnvelope(
     envelope: Record<string, any>,
-    options?: { provider?: unknown; now?: number; maxAgeMs?: number; maxFutureMs?: number }
+    options?: {
+      provider?: unknown;
+      now?: number;
+      maxAgeMs?: number;
+      maxFutureMs?: number;
+      requireFresh?: boolean;
+      expectedSigner?: string;
+      expectedDid?: string;
+      trustedSigners?: string | string[];
+    }
   ): Promise<{
     valid: boolean;
     qHashValid: boolean;
     didValid?: boolean;
     signatureValid: boolean;
+    signerAuthorized?: boolean;
     requiresChainState?: boolean;
     computedQHash?: string;
     signer?: string | null;
     fresh?: boolean;
     ageMs?: number;
+    errors: string[];
+  }>;
+
+  export function verifyAuthorityBundle(
+    envelopes: Record<string, any>[],
+    options?: {
+      provider?: unknown;
+      now?: number;
+      maxAgeMs?: number;
+      maxFutureMs?: number;
+      requireFresh?: boolean;
+      expectedSigner?: string;
+      expectedDid?: string;
+      trustedSigners?: string | string[];
+      allowUntrustedSigners?: boolean;
+    }
+  ): Promise<{
+    valid: boolean;
+    envelopeCount: number;
+    decisionCount: number;
+    receiptCount: number;
+    linkedReceiptCount: number;
+    results: Record<string, any>[];
     errors: string[];
   }>;
   
@@ -1462,6 +1495,7 @@ declare module '@proofable/sdk/utils' {
   export function canonicalizePortableProofJson(value: unknown): string;
   export function computePortableProofQHash(envelope: Record<string, unknown>): string;
   export function verifyPortableProofEnvelope(envelope: Record<string, unknown>, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  export function verifyAuthorityBundle(envelopes: Record<string, unknown>[], options?: Record<string, unknown>): Promise<Record<string, unknown>>;
   export function withRetry<T>(fn: () => Promise<T>, options?: { retries?: number; delayMs?: number; isRetryable?: (e: unknown) => boolean }): Promise<T>;
   export function delay(ms: number): Promise<void>;
   export function getHostedCheckoutUrl(params: Record<string, unknown>): string;

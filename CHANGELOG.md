@@ -9,6 +9,11 @@ Product release notes: [docs.proofable.me/changelog](https://docs.proofable.me/c
 
 ## [Unreleased]
 
+### Added
+
+- **`verifyAuthorityBundle()` verifies authority decisions and terminal job receipts offline, fail-closed.** Every terminal receipt must link to a verified `ALLOW` dispatch decision in the same bundle, or to a `STEP_UP` decision that either ended as a non-executing refusal (`cancelled` / `denied` with no result) or carries a verified approval resolution (`approvalDecisionQHash`) agreeing on `authorityDecisionQHash`, `jobId`, `agentId`, and `agentWallet`. Untrusted signers and missing signer filters fail closed.
+- **Fail-closed verification options on `verifyPortableProofEnvelope()`.** `trustedSigners`, `expectedSigner`, and `expectedDid` require the verified signer to match an authorized signer, and `requireFresh` rejects envelopes outside the freshness window. The result now reports `signerAuthorized`.
+
 ## [0.1.16] - 2026-12-19
 
 ### Fixed

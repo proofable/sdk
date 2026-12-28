@@ -9,6 +9,7 @@ import {
   canonicalizePortableProofJson,
   computePortableProofQHash,
   verifyPortableProofEnvelope,
+  verifyAuthorityBundle,
   validateWalletAddress,
   validateTimestamp,
   validateQHash,
@@ -200,6 +201,301 @@ describe('Utils', () => {
 
       await expect(verifyPortableProofEnvelope(envelope, { now: envelope.signedTimestamp }))
         .resolves.toMatchObject({ valid: true, signatureValid: true, qHashValid: true });
+    });
+
+    it('fails closed on wrong signer key, untrusted signer, bad EVM signature, and stale timestamp when requireFresh is true', async () => {
+      const trustedWallet = Wallet.createRandom();
+      const rogueWallet = Wallet.createRandom();
+      const signedTimestamp = 1784582400000;
+
+      const makeSigned = async (wallet, contentObj) => {
+        const env = {
+          did: deriveDid(wallet.address, 8453),
+          walletAddress: wallet.address,
+          verifierIds: ['ownership-basic'],
+          data: { content: JSON.stringify(contentObj) },
+          signedTimestamp,
+          chainId: 8453,
+          signatureMethod: 'eip191'
+        };
+        env.qHash = computePortableProofQHash(env);
+        env.signature = await wallet.signMessage(constructVerificationMessage(env));
+        return env;
+      };
+
+      const validEnv = await makeSigned(trustedWallet, { kind: 'agent-job-authority-decision', outcome: 'ALLOW' });
+      const rogueEnv = await makeSigned(rogueWallet, { kind: 'agent-job-authority-decision', outcome: 'ALLOW' });
+
+      const ok = await verifyPortableProofEnvelope(validEnv, {
+        now: signedTimestamp,
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(ok.valid).toBe(true);
+      expect(ok.signerAuthorized).toBe(true);
+
+      const substituted = await verifyPortableProofEnvelope(rogueEnv, {
+        now: signedTimestamp,
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(substituted.valid).toBe(false);
+      expect(substituted.signerAuthorized).toBe(false);
+      expect(substituted.errors.some((e) => /trustedSigners/i.test(e))).toBe(true);
+
+      const emptyTrusted = await verifyPortableProofEnvelope(validEnv, {
+        now: signedTimestamp,
+        trustedSigners: []
+      });
+      expect(emptyTrusted.valid).toBe(false);
+      expect(emptyTrusted.signerAuthorized).toBe(false);
+
+      const swappedSig = {
+        ...validEnv,
+        signature: await rogueWallet.signMessage(constructVerificationMessage(validEnv))
+      };
+      const wrongSigRes = await verifyPortableProofEnvelope(swappedSig, { now: signedTimestamp });
+      expect(wrongSigRes.valid).toBe(false);
+      expect(wrongSigRes.errors.length).toBeGreaterThan(0);
+
+      const staleRes = await verifyPortableProofEnvelope(validEnv, {
+        now: signedTimestamp + 600_000,
+        requireFresh: true
+      });
+      expect(staleRes.valid).toBe(false);
+      expect(staleRes.errors.some((e) => /freshness/i.test(e))).toBe(true);
+    });
+
+    it('verifyAuthorityBundle fails closed on missing trustedSigners, substituted signer, unlinked receipt, DENY-linked receipt, or agent mismatch', async () => {
+      const trustedWallet = Wallet.createRandom();
+      const rogueWallet = Wallet.createRandom();
+      const signedTimestamp = 1784582400000;
+
+      const makeSigned = async (wallet, contentObj) => {
+        const env = {
+          did: deriveDid(wallet.address, 8453),
+          walletAddress: wallet.address,
+          verifierIds: ['ownership-basic'],
+          data: { content: JSON.stringify(contentObj) },
+          signedTimestamp,
+          chainId: 8453,
+          signatureMethod: 'eip191'
+        };
+        env.qHash = computePortableProofQHash(env);
+        env.signature = await wallet.signMessage(constructVerificationMessage(env));
+        return env;
+      };
+
+      const allowDecision = await makeSigned(trustedWallet, {
+        kind: 'agent-job-authority-decision',
+        outcome: 'ALLOW',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const denyDecision = await makeSigned(trustedWallet, {
+        kind: 'agent-job-authority-decision',
+        outcome: 'DENY',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const linkedReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-1',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: allowDecision.qHash
+      });
+
+      const passRes = await verifyAuthorityBundle([allowDecision, denyDecision, linkedReceipt], {
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(passRes.valid).toBe(true);
+      expect(passRes.decisionCount).toBe(2);
+      expect(passRes.receiptCount).toBe(1);
+      expect(passRes.linkedReceiptCount).toBe(1);
+
+      const missingTrusted = await verifyAuthorityBundle([allowDecision, linkedReceipt]);
+      expect(missingTrusted.valid).toBe(false);
+
+      const rogueDecision = await makeSigned(rogueWallet, {
+        kind: 'agent-job-authority-decision',
+        outcome: 'ALLOW',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const rogueReceipt = await makeSigned(rogueWallet, {
+        kind: 'agent-job',
+        jobId: 'job-rogue',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: rogueDecision.qHash
+      });
+      const wrongSignerBundle = await verifyAuthorityBundle(
+        [allowDecision, linkedReceipt, rogueDecision, rogueReceipt],
+        { trustedSigners: [trustedWallet.address] }
+      );
+      expect(wrongSignerBundle.valid).toBe(false);
+
+      const unlinkedReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-unlinked',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: '0x0000000000000000000000000000000000000000000000000000000000000000'
+      });
+      const unlinkedBundle = await verifyAuthorityBundle([allowDecision, unlinkedReceipt], {
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(unlinkedBundle.valid).toBe(false);
+      expect(unlinkedBundle.errors.some((e) => /missing or invalid decision/i.test(e))).toBe(true);
+
+      const denyLinkedReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-deny',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: denyDecision.qHash
+      });
+      const denyLinkedBundle = await verifyAuthorityBundle([denyDecision, denyLinkedReceipt], {
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(denyLinkedBundle.valid).toBe(false);
+      expect(denyLinkedBundle.errors.some((e) => /disallowed decision/i.test(e))).toBe(true);
+
+      const stepUpDecision = await makeSigned(trustedWallet, {
+        kind: 'agent-job-authority-decision',
+        outcome: 'STEP_UP',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+
+      const unresolvedStepUpReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-stepup-unresolved',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        result: { response: 'RAN_WITHOUT_APPROVAL' }
+      });
+      const unresolvedStepUpBundle = await verifyAuthorityBundle([stepUpDecision, unresolvedStepUpReceipt], {
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(unresolvedStepUpBundle.valid).toBe(false);
+      expect(unresolvedStepUpBundle.linkedReceiptCount).toBe(0);
+      expect(unresolvedStepUpBundle.errors.some((e) => /unresolved STEP_UP/i.test(e))).toBe(true);
+
+      const selfRefStepUpReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-stepup-selfref',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        approvalDecisionQHash: stepUpDecision.qHash
+      });
+      const selfRefBundle = await verifyAuthorityBundle([stepUpDecision, selfRefStepUpReceipt], {
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(selfRefBundle.valid).toBe(false);
+      expect(selfRefBundle.errors.some((e) => /missing or invalid approval resolution/i.test(e))).toBe(true);
+
+      const deniedApprovalResolution = await makeSigned(trustedWallet, {
+        kind: 'agent-job-approval-decision',
+        outcome: 'DENY',
+        decision: 'deny',
+        jobId: 'job-stepup-denied',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const deniedApprovalReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-stepup-denied',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        approvalDecisionQHash: deniedApprovalResolution.qHash
+      });
+      const deniedApprovalBundle = await verifyAuthorityBundle(
+        [stepUpDecision, deniedApprovalResolution, deniedApprovalReceipt],
+        { trustedSigners: [trustedWallet.address] }
+      );
+      expect(deniedApprovalBundle.valid).toBe(false);
+      expect(deniedApprovalBundle.errors.some((e) => /non-approving STEP_UP resolution/i.test(e))).toBe(true);
+
+      const cancelledStepUpWithResult = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-stepup-forged-cancel',
+        status: 'cancelled',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        result: { response: 'FORGED_OUTPUT' }
+      });
+      const forgedCancelBundle = await verifyAuthorityBundle([stepUpDecision, cancelledStepUpWithResult], {
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(forgedCancelBundle.valid).toBe(false);
+
+      const cancelledStepUpReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-stepup-cancelled',
+        status: 'cancelled',
+        error: 'Cancelled by owner',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash
+      });
+      const cancelledStepUpBundle = await verifyAuthorityBundle([stepUpDecision, cancelledStepUpReceipt], {
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(cancelledStepUpBundle.valid).toBe(true);
+      expect(cancelledStepUpBundle.linkedReceiptCount).toBe(1);
+
+      const approvedResolution = await makeSigned(trustedWallet, {
+        kind: 'agent-job-approval-decision',
+        outcome: 'ALLOW',
+        decision: 'approve',
+        jobId: 'job-stepup-approved',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const approvedStepUpReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-stepup-approved',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        approvalDecisionQHash: approvedResolution.qHash,
+        result: { response: 'REVIEW_OK' }
+      });
+      const approvedStepUpBundle = await verifyAuthorityBundle(
+        [stepUpDecision, approvedResolution, approvedStepUpReceipt],
+        { trustedSigners: [trustedWallet.address] }
+      );
+      expect(approvedStepUpBundle.valid).toBe(true);
+      expect(approvedStepUpBundle.linkedReceiptCount).toBe(1);
+
+      const deferDecision = await makeSigned(trustedWallet, {
+        kind: 'agent-job-authority-decision',
+        outcome: 'DEFER',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const deferReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-defer',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: deferDecision.qHash
+      });
+      const deferBundle = await verifyAuthorityBundle([deferDecision, deferReceipt], {
+        trustedSigners: [trustedWallet.address]
+      });
+      expect(deferBundle.valid).toBe(false);
     });
   });
 
