@@ -453,6 +453,329 @@ export async function verifyPortableProofEnvelope(envelope, options = {}) {
   };
 }
 
+const VALID_EVIDENCE_STATES = new Set(['established', 'stale', 'unavailable', 'insufficient']);
+const VALID_LIFECYCLE_STATES = new Set(['active', 'revoked', 'denied', 'expired', 'superseded', 'unknown']);
+const APPROVAL_RESOLUTION_METHODS = new Set([
+  'human_approval',
+  'owner_approval',
+  'manual_approval',
+  'reviewer_approval'
+]);
+
+function normalizeEvidenceState(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return VALID_EVIDENCE_STATES.has(v) ? v : null;
+}
+
+function normalizeLifecycleState(value) {
+  if (typeof value !== 'string') return null;
+  const v = value.trim().toLowerCase();
+  return VALID_LIFECYCLE_STATES.has(v) ? v : null;
+}
+
+function positiveFiniteInt(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function normalizeDigestString(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeTrustedApproverSet(options = {}) {
+  const raw = options.trustedApprovers;
+  const hasFilter = raw !== undefined;
+  const list = Array.isArray(raw) ? raw : (typeof raw === 'string' && raw.trim() ? [raw] : []);
+  const normalized = new Set();
+  for (const entry of list) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    normalized.add(trimmed.toLowerCase());
+    if (trimmed.includes(':')) {
+      const last = trimmed.split(':').pop();
+      if (last) normalized.add(last.toLowerCase());
+    }
+  }
+  return { hasFilter, normalized };
+}
+
+/**
+ * Appraise a single Portable Proof authority decision envelope offline,
+ * keeping cryptographic integrity, local dispatch disposition, tool-definition
+ * comparison, authority evidence/lifecycle state, receiver appraisal verdict,
+ * and target effect as distinct outputs (draft-leal-portable-proof-01 §§4.2, 4.4, 5, 6.2, 6.3).
+ */
+export async function appraiseAuthorityDecision(envelope, options = {}) {
+  const crypto = await verifyPortableProofEnvelope(envelope, options);
+  const content = parseEnvelopeContentObject(envelope) ||
+    (envelope && typeof envelope.data === 'object' && envelope.data !== null ? envelope.data : null);
+  const appraisalTime = Number.isFinite(options.now)
+    ? options.now
+    : (Number.isFinite(envelope?.signedTimestamp) ? envelope.signedTimestamp : Date.now());
+  const requireAuthorityEvidence = options.requireAuthorityEvidence !== false;
+  const requireToolDefinition = options.requireToolDefinition === true;
+
+  const dispatchOutcome = typeof content?.outcome === 'string' && content.outcome.trim()
+    ? content.outcome.trim().toUpperCase()
+    : null;
+  const reason = typeof content?.reason === 'string' && content.reason.trim()
+    ? content.reason.trim()
+    : null;
+  const targetEffect = typeof content?.effect === 'string' && ['none', 'committed', 'unknown'].includes(content.effect)
+    ? content.effect
+    : 'unknown';
+
+  const toolDef = content?.toolDefinition && typeof content.toolDefinition === 'object'
+    ? content.toolDefinition
+    : null;
+  const approvedDigest = normalizeDigestString(
+    content?.definitionDigestAtApproval ?? toolDef?.approvedDigest ?? null
+  );
+  const dispatchDigest = normalizeDigestString(
+    content?.definitionDigestAtDispatch ?? toolDef?.dispatchDigest ?? null
+  );
+  const declaredDefChanged = typeof content?.definitionChanged === 'boolean'
+    ? content.definitionChanged
+    : (typeof toolDef?.changed === 'boolean' ? toolDef.changed : null);
+
+  let definitionCheck;
+  const errors = [...crypto.errors];
+  if (approvedDigest && dispatchDigest) {
+    const computedChanged = approvedDigest !== dispatchDigest;
+    if (declaredDefChanged !== null && declaredDefChanged !== computedChanged) {
+      definitionCheck = {
+        status: 'inconsistent',
+        changed: computedChanged,
+        approvedDigest,
+        dispatchDigest
+      };
+      errors.push('declared definitionChanged disagrees with approved and dispatch tool definition digests');
+    } else {
+      definitionCheck = {
+        status: computedChanged ? 'changed' : 'unchanged',
+        changed: computedChanged,
+        approvedDigest,
+        dispatchDigest
+      };
+    }
+  } else if (declaredDefChanged !== null) {
+    definitionCheck = {
+      status: declaredDefChanged ? 'changed' : 'unchanged',
+      changed: declaredDefChanged,
+      approvedDigest,
+      dispatchDigest
+    };
+  } else {
+    definitionCheck = {
+      status: 'unavailable',
+      changed: null,
+      approvedDigest,
+      dispatchDigest
+    };
+  }
+
+  const statusReadAtMs = positiveFiniteInt(content?.statusReadAtMs);
+  const maxStatusAgeMs = positiveFiniteInt(content?.maxStatusAgeMs);
+  const expiresAt = positiveFiniteInt(content?.grant?.expiresAt ?? content?.expiresAt);
+  const supersedes = typeof content?.supersedes === 'string' && content.supersedes.trim()
+    ? content.supersedes.trim().toLowerCase()
+    : (typeof content?.supersedesApprovalQHash === 'string' && content.supersedesApprovalQHash.trim()
+      ? content.supersedesApprovalQHash.trim().toLowerCase()
+      : null);
+
+  const recordedEvidenceState = normalizeEvidenceState(
+    content?.evidenceState ?? content?.authorityEvidence?.state ?? null
+  );
+  const recordedLifecycleState = normalizeLifecycleState(
+    content?.lifecycleState ?? content?.authorityEvidence?.lifecycleState ?? null
+  ) || 'unknown';
+
+  const findings = [];
+  if (Array.isArray(content?.evidenceChecks)) {
+    for (const item of content.evidenceChecks) {
+      if (!item || typeof item !== 'object') continue;
+      const checkName = typeof item.check === 'string' && item.check.trim() ? item.check.trim() : 'unnamed-check';
+      const itemState = normalizeEvidenceState(item.state) || 'unavailable';
+      const itemResult = typeof item.result === 'string' && item.result.trim()
+        ? item.result.trim().toLowerCase()
+        : 'unknown';
+      const entry = { check: checkName, state: itemState, result: itemResult };
+      if (typeof item.detail === 'string' && item.detail.trim()) entry.detail = item.detail.trim();
+      findings.push(entry);
+    }
+  }
+
+  if (definitionCheck.status !== 'unavailable') {
+    findings.push({
+      check: 'tool-definition',
+      state: definitionCheck.status === 'inconsistent' ? 'insufficient' : 'established',
+      result: definitionCheck.status
+    });
+  } else if (requireToolDefinition) {
+    findings.push({
+      check: 'tool-definition',
+      state: 'unavailable',
+      result: 'unknown'
+    });
+  }
+
+  const statusAgedOut = statusReadAtMs !== null &&
+    maxStatusAgeMs !== null &&
+    (appraisalTime - statusReadAtMs) > maxStatusAgeMs;
+  const statusInFuture = statusReadAtMs !== null && statusReadAtMs > appraisalTime + 60_000;
+  const grantExpiredAtUse = expiresAt !== null && appraisalTime >= expiresAt;
+
+  const hasEstablishedPositiveDenial =
+    (recordedEvidenceState === 'established' &&
+      (recordedLifecycleState === 'revoked' || recordedLifecycleState === 'denied')) ||
+    (recordedEvidenceState === null &&
+      (recordedLifecycleState === 'revoked' || recordedLifecycleState === 'denied')) ||
+    findings.some(
+      (f) => f.state === 'established' && (f.result === 'revoked' || f.result === 'denied')
+    );
+
+  let effectiveEvidenceState = recordedEvidenceState;
+  let staleReason = null;
+  let effectiveLifecycleState = recordedLifecycleState;
+
+  if (grantExpiredAtUse && effectiveLifecycleState !== 'revoked' && effectiveLifecycleState !== 'denied') {
+    effectiveLifecycleState = 'expired';
+  }
+
+  if (statusInFuture) {
+    effectiveEvidenceState = 'insufficient';
+    errors.push('statusReadAtMs is outside allowed clock skew in the future');
+  } else if (effectiveEvidenceState === 'unavailable' || effectiveEvidenceState === 'insufficient') {
+    // Keep recorded gap unless positive denial overrides at aggregate verdict layer.
+  } else if (statusAgedOut || effectiveEvidenceState === 'stale') {
+    effectiveEvidenceState = 'stale';
+    staleReason = 'status_observation_expired';
+  } else if (statusReadAtMs === null || maxStatusAgeMs === null) {
+    if (hasEstablishedPositiveDenial || definitionCheck.status === 'changed') {
+      effectiveEvidenceState = recordedEvidenceState || 'established';
+    } else if (requireAuthorityEvidence) {
+      effectiveEvidenceState = recordedEvidenceState || 'unavailable';
+    } else {
+      effectiveEvidenceState = recordedEvidenceState || 'established';
+    }
+  } else {
+    effectiveEvidenceState = recordedEvidenceState || 'established';
+  }
+
+  if (effectiveLifecycleState === 'expired') {
+    // Known grant expiry is a terminal lifecycle fact that refreshing status cannot undo;
+    // preserve any stale status read in findings while reporting grant_expired as staleReason.
+    staleReason = 'grant_expired';
+    if (effectiveEvidenceState === 'established') {
+      effectiveEvidenceState = 'stale';
+    }
+    if (!findings.some((f) => f.check === 'grant-validity')) {
+      findings.push({
+        check: 'grant-validity',
+        state: 'established',
+        result: 'expired'
+      });
+    }
+  }
+
+  if (!findings.some((f) => f.check === 'authority-status')) {
+    findings.push({
+      check: 'authority-status',
+      state: effectiveEvidenceState,
+      result: effectiveLifecycleState
+    });
+  }
+
+  let supersessionValid = true;
+  if (supersedes && options.supersessionRecords) {
+    const map = options.supersessionRecords instanceof Map
+      ? options.supersessionRecords
+      : new Map(
+        (Array.isArray(options.supersessionRecords) ? options.supersessionRecords : [])
+          .filter((r) => r && typeof r.qHash === 'string')
+          .map((r) => [r.qHash.toLowerCase(), r])
+      );
+    const prior = map.get(supersedes);
+    if (!prior) {
+      supersessionValid = false;
+      errors.push(`superseded record ${supersedes} not found in supersessionRecords`);
+    } else {
+      const priorContent = parseEnvelopeContentObject(prior) || prior.data || null;
+      const priorExpiresAt = positiveFiniteInt(priorContent?.grant?.expiresAt ?? priorContent?.expiresAt);
+      const isCorrection = content?.renewalType === 'correction' || content?.preserveOriginalExpiry === true;
+      if (isCorrection && priorExpiresAt !== null && expiresAt !== null && expiresAt > priorExpiresAt) {
+        supersessionValid = false;
+        errors.push('replacement approval correction extended expiresAt past the superseded record');
+      }
+    }
+  }
+
+  let appraisalVerdict;
+  if (!crypto.qHashValid || !crypto.didValid || !crypto.signerAuthorized || !crypto.valid) {
+    if (crypto.requiresChainState && crypto.qHashValid && crypto.didValid && !crypto.signatureValid) {
+      appraisalVerdict = 'NOT_EVALUABLE';
+    } else {
+      appraisalVerdict = 'INVALID';
+    }
+  } else if (definitionCheck.status === 'inconsistent' || !supersessionValid) {
+    appraisalVerdict = 'INVALID';
+  } else if (hasEstablishedPositiveDenial) {
+    // Compound-fault precedence: authenticated positive denial/withdrawal outranks an evidence gap.
+    appraisalVerdict = 'REFUSE';
+  } else if (definitionCheck.status === 'changed') {
+    appraisalVerdict = dispatchOutcome === 'STEP_UP' ? 'HOLD' : 'REFUSE';
+  } else if (
+    effectiveEvidenceState === 'unavailable' ||
+    effectiveEvidenceState === 'insufficient' ||
+    (requireToolDefinition && definitionCheck.status === 'unavailable')
+  ) {
+    appraisalVerdict = 'NOT_EVALUABLE';
+  } else if (effectiveEvidenceState === 'stale' || effectiveLifecycleState === 'expired') {
+    appraisalVerdict = 'STALE';
+  } else if (dispatchOutcome === 'STEP_UP') {
+    appraisalVerdict = 'HOLD';
+  } else if (dispatchOutcome === 'ALLOW') {
+    appraisalVerdict = 'ALLOW';
+  } else if (dispatchOutcome === 'DENY') {
+    appraisalVerdict = 'REFUSE';
+  } else {
+    appraisalVerdict = 'NOT_EVALUABLE';
+  }
+
+  return {
+    valid: crypto.valid && definitionCheck.status !== 'inconsistent' && supersessionValid,
+    qHashValid: crypto.qHashValid,
+    didValid: crypto.didValid,
+    signatureValid: crypto.signatureValid,
+    signerAuthorized: crypto.signerAuthorized,
+    requiresChainState: crypto.requiresChainState,
+    computedQHash: crypto.computedQHash,
+    signer: crypto.signer,
+    dispatchOutcome,
+    reason,
+    definitionCheck,
+    appraisalTime,
+    recordedEvidenceState,
+    effectiveEvidenceState,
+    recordedLifecycleState,
+    effectiveLifecycleState,
+    staleReason,
+    statusReadAtMs,
+    maxStatusAgeMs,
+    expiresAt,
+    supersedes,
+    findings,
+    appraisalVerdict,
+    targetEffect,
+    errors
+  };
+}
+
 /**
  * Verify a bundle of Portable Proof authority decisions and terminal job receipts
  * fail-closed offline.
@@ -463,10 +786,15 @@ export async function verifyPortableProofEnvelope(envelope, options = {}) {
  * - any terminal `agent-job` receipt lacks a verified `ALLOW` dispatch decision
  *   in the same bundle, or links to a `STEP_UP` decision without either a
  *   non-executing refusal (`cancelled` / `denied` with no execution `result`) or
- *   a verified approval resolution envelope (`approvalDecisionQHash`) in the same
- *   bundle, or
+ *   a verified approval resolution in the same bundle: either an
+ *   `agent-job-approval-decision` (`approvalDecisionQHash`), or a protocol
+ *   follow-up `agent-job-authority-decision` carrying an allowlisted
+ *   `resolutionMethod` and `parentDecisionQHash` pointing to the held decision,
+ *   with every required binding (`authorityDecisionQHash` / parent link,
+ *   `jobId`, `agentId`, and `agentWallet`), or
  * - any linked receipt or approval resolution disagrees on `agentId`,
- *   `agentWallet`, `jobId`, or `authorityDecisionQHash`.
+ *   `agentWallet`, `jobId`, or `authorityDecisionQHash`, or violates
+ *   `trustedApprovers` or approval `expiresAt`.
  */
 export async function verifyAuthorityBundle(envelopes, options = {}) {
   const errors = [];
@@ -496,6 +824,19 @@ export async function verifyAuthorityBundle(envelopes, options = {}) {
     };
   }
 
+  const approverFilter = normalizeTrustedApproverSet(options);
+  if (approverFilter.hasFilter && approverFilter.normalized.size === 0) {
+    return {
+      valid: false,
+      envelopeCount: envelopes.length,
+      decisionCount: 0,
+      receiptCount: 0,
+      linkedReceiptCount: 0,
+      results: [],
+      errors: ['trustedApprovers must not be empty when specified']
+    };
+  }
+
   const verifyOptions = { ...options };
   const results = [];
   const decisionsByQHash = new Map();
@@ -519,23 +860,53 @@ export async function verifyAuthorityBundle(envelopes, options = {}) {
         index,
         qHash: envelope.qHash,
         kind,
+        signer: result.signer ? String(result.signer).toLowerCase() : null,
+        did: typeof envelope.did === 'string' ? envelope.did.toLowerCase() : null,
+        decidedBy: typeof content.decidedBy === 'string' && content.decidedBy.trim()
+          ? content.decidedBy.trim().toLowerCase()
+          : null,
         action: content.action || null,
         outcome: content.outcome || null,
         decision: typeof content.decision === 'string' ? content.decision.trim().toLowerCase() : null,
-        jobId: typeof content.jobId === 'string' ? content.jobId.trim() : null,
-        authorityDecisionQHash: typeof content.authorityDecisionQHash === 'string'
+        jobId: typeof content.jobId === 'string' && content.jobId.trim() ? content.jobId.trim() : null,
+        authorityDecisionQHash: typeof content.authorityDecisionQHash === 'string' &&
+          content.authorityDecisionQHash.trim()
           ? content.authorityDecisionQHash.trim().toLowerCase()
           : null,
-        agentId: content.agentId || null,
-        agentWallet: typeof content.agentWallet === 'string' ? content.agentWallet.toLowerCase() : null
+        parentDecisionQHash: typeof content.parentDecisionQHash === 'string' &&
+          content.parentDecisionQHash.trim()
+          ? content.parentDecisionQHash.trim().toLowerCase()
+          : null,
+        resolutionMethod: typeof content.resolutionMethod === 'string' &&
+          content.resolutionMethod.trim()
+          ? content.resolutionMethod.trim().toLowerCase()
+          : null,
+        agentId: typeof content.agentId === 'string' && content.agentId.trim() ? content.agentId.trim() : null,
+        agentWallet: typeof content.agentWallet === 'string' && content.agentWallet.trim()
+          ? content.agentWallet.trim().toLowerCase()
+          : null,
+        expiresAt: positiveFiniteInt(content.expiresAt ?? content.grant?.expiresAt)
       };
       const key = String(envelope.qHash).toLowerCase();
       if (kind === 'agent-job-authority-decision') {
         decisionsByQHash.set(key, record);
+        // Protocol follow-up approval resolution: same decision kind with an explicit
+        // allowlisted resolution method and parentDecisionQHash pointing to the held decision.
+        if (record.parentDecisionQHash && record.resolutionMethod &&
+          APPROVAL_RESOLUTION_METHODS.has(record.resolutionMethod)) {
+          approvalsByQHash.set(key, record);
+        }
+      } else {
+        // Distinct standalone approval resolution records may satisfy STEP_UP.
+        approvalsByQHash.set(key, record);
       }
-      approvalsByQHash.set(key, record);
     } else if (kind === 'agent-job') {
-      receipts.push({ index, qHash: envelope.qHash, content });
+      receipts.push({
+        index,
+        qHash: envelope.qHash,
+        signedTimestamp: envelope.signedTimestamp,
+        content
+      });
     }
   }
 
@@ -552,13 +923,23 @@ export async function verifyAuthorityBundle(envelopes, options = {}) {
       errors.push(`receipt[${receipt.index}] (${receipt.qHash}) references missing or invalid decision ${ref}`);
       continue;
     }
-    if (decision.agentId && receipt.content.agentId !== decision.agentId) {
+    const receiptJobId = typeof receipt.content.jobId === 'string' && receipt.content.jobId.trim()
+      ? receipt.content.jobId.trim()
+      : null;
+    const receiptAgentId = typeof receipt.content.agentId === 'string' && receipt.content.agentId.trim()
+      ? receipt.content.agentId.trim()
+      : null;
+    const receiptWallet = typeof receipt.content.agentWallet === 'string' && receipt.content.agentWallet.trim()
+      ? receipt.content.agentWallet.trim().toLowerCase()
+      : null;
+    if (decision.jobId && receiptJobId !== decision.jobId) {
+      errors.push(`receipt[${receipt.index}] (${receipt.qHash}) jobId mismatch against decision ${ref}`);
+      continue;
+    }
+    if (decision.agentId && receiptAgentId !== decision.agentId) {
       errors.push(`receipt[${receipt.index}] (${receipt.qHash}) agentId mismatch against decision ${ref}`);
       continue;
     }
-    const receiptWallet = typeof receipt.content.agentWallet === 'string'
-      ? receipt.content.agentWallet.toLowerCase()
-      : null;
     if (decision.agentWallet && decision.agentWallet !== receiptWallet) {
       errors.push(`receipt[${receipt.index}] (${receipt.qHash}) agentWallet mismatch against decision ${ref}`);
       continue;
@@ -577,56 +958,153 @@ export async function verifyAuthorityBundle(envelopes, options = {}) {
         continue;
       }
 
-      const approvalRef = receipt.content.approvalDecisionQHash || receipt.content.approvalQHash || null;
-      if (typeof approvalRef !== 'string' || !approvalRef.trim()) {
-        errors.push(
-          `receipt[${receipt.index}] (${receipt.qHash}) references unresolved STEP_UP ` +
-            `decision ${ref} without a verified approval resolution`
-        );
-        continue;
+      const receiptApprovalRef = receipt.content.approvalDecisionQHash ||
+        receipt.content.approvalQHash || null;
+      const expectedJobId = receiptJobId || decision.jobId;
+      const expectedAgentId = receiptAgentId || decision.agentId;
+      const expectedAgentWallet = receiptWallet || decision.agentWallet;
+      const approvalMatches = (candidate) => {
+        if (!candidate || candidate.qHash === decisionKey) return false;
+        const approving = candidate.outcome === 'ALLOW' ||
+          candidate.decision === 'approve' ||
+          candidate.decision === 'approved';
+        if (!approving) return false;
+        if (expectedJobId && (!candidate.jobId || candidate.jobId !== expectedJobId)) return false;
+        if (expectedAgentId && (!candidate.agentId || candidate.agentId !== expectedAgentId)) return false;
+        if (expectedAgentWallet &&
+          (!candidate.agentWallet || candidate.agentWallet !== expectedAgentWallet)) return false;
+        if (candidate.expiresAt !== null && Number.isFinite(receipt.signedTimestamp) &&
+          receipt.signedTimestamp > candidate.expiresAt) return false;
+        if (approverFilter.hasFilter) {
+          const matched =
+            (candidate.decidedBy && approverFilter.normalized.has(candidate.decidedBy)) ||
+            matchesTrustedSigner(candidate.signer, candidate.did, approverFilter.normalized);
+          if (!matched) return false;
+        }
+        if (candidate.kind === 'agent-job-approval-decision') {
+          return candidate.authorityDecisionQHash === decisionKey;
+        }
+        if (candidate.kind === 'agent-job-authority-decision') {
+          return candidate.parentDecisionQHash === decisionKey &&
+            Boolean(candidate.resolutionMethod) &&
+            APPROVAL_RESOLUTION_METHODS.has(candidate.resolutionMethod);
+        }
+        return false;
+      };
+
+      let approval = null;
+      if (typeof receiptApprovalRef === 'string' && receiptApprovalRef.trim()) {
+        const approvalKey = receiptApprovalRef.trim().toLowerCase();
+        const candidate = approvalsByQHash.get(approvalKey);
+        if (!candidate || approvalKey === decisionKey) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) references missing or invalid ` +
+              `approval resolution ${receiptApprovalRef}`
+          );
+          continue;
+        }
+        if (approverFilter.hasFilter) {
+          const approverMatched =
+            (candidate.decidedBy && approverFilter.normalized.has(candidate.decidedBy)) ||
+            matchesTrustedSigner(candidate.signer, candidate.did, approverFilter.normalized);
+          if (!approverMatched) {
+            errors.push(
+              `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${receiptApprovalRef} ` +
+                'is not from an authorized approver in trustedApprovers'
+            );
+            continue;
+          }
+        }
+        const outcomeLabel = candidate.outcome || candidate.decision || 'unknown';
+        const candidateApproving = candidate.outcome === 'ALLOW' ||
+          candidate.decision === 'approve' ||
+          candidate.decision === 'approved';
+        if (!candidateApproving) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) references non-approving STEP_UP ` +
+              `resolution ${receiptApprovalRef} (${outcomeLabel})`
+          );
+          continue;
+        }
+        if (expectedJobId && (!candidate.jobId || candidate.jobId !== expectedJobId)) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${receiptApprovalRef} ` +
+              'missing or mismatched jobId'
+          );
+          continue;
+        }
+        if (expectedAgentId && (!candidate.agentId || candidate.agentId !== expectedAgentId)) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${receiptApprovalRef} ` +
+              'missing or mismatched agentId'
+          );
+          continue;
+        }
+        if (expectedAgentWallet &&
+          (!candidate.agentWallet || candidate.agentWallet !== expectedAgentWallet)) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${receiptApprovalRef} ` +
+              'missing or mismatched agentWallet'
+          );
+          continue;
+        }
+        if (candidate.kind === 'agent-job-approval-decision' &&
+          (!candidate.authorityDecisionQHash || candidate.authorityDecisionQHash !== decisionKey)) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${receiptApprovalRef} ` +
+              `missing or mismatched authorityDecisionQHash against decision ${ref}`
+          );
+          continue;
+        }
+        if (candidate.kind === 'agent-job-authority-decision' && (
+          candidate.parentDecisionQHash !== decisionKey ||
+          !candidate.resolutionMethod ||
+          !APPROVAL_RESOLUTION_METHODS.has(candidate.resolutionMethod)
+        )) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${receiptApprovalRef} ` +
+              `missing or invalid parentDecisionQHash or resolutionMethod against decision ${ref}`
+          );
+          continue;
+        }
+        if (candidate.expiresAt !== null && Number.isFinite(receipt.signedTimestamp) &&
+          receipt.signedTimestamp > candidate.expiresAt) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${receiptApprovalRef} ` +
+              'expired before terminal receipt timestamp'
+          );
+          continue;
+        }
+        if (!approvalMatches(candidate)) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) references missing or invalid ` +
+              `approval resolution ${receiptApprovalRef}`
+          );
+          continue;
+        }
+        approval = candidate;
+      } else {
+        // Protocol AARM R5 follow-up resolution: link by parentDecisionQHash when the
+        // receipt predates an explicit approvalDecisionQHash field.
+        const candidates = [...approvalsByQHash.values()].filter(approvalMatches);
+        if (candidates.length === 0) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) references unresolved STEP_UP ` +
+              `decision ${ref} without a verified approval resolution`
+          );
+          continue;
+        }
+        if (candidates.length > 1) {
+          errors.push(
+            `receipt[${receipt.index}] (${receipt.qHash}) matches multiple approval resolutions for decision ${ref}`
+          );
+          continue;
+        }
+        approval = candidates[0];
       }
-      const approvalKey = approvalRef.trim().toLowerCase();
-      const approval = approvalsByQHash.get(approvalKey);
-      if (!approval || approvalKey === decisionKey) {
+      if (!approval) {
         errors.push(
-          `receipt[${receipt.index}] (${receipt.qHash}) references missing or invalid ` +
-            `approval resolution ${approvalRef}`
-        );
-        continue;
-      }
-      const approvalApproved = approval.outcome === 'ALLOW' ||
-        approval.decision === 'approve' ||
-        approval.decision === 'approved';
-      if (!approvalApproved) {
-        const outcomeLabel = approval.outcome || approval.decision || 'unknown';
-        errors.push(
-          `receipt[${receipt.index}] (${receipt.qHash}) references non-approving STEP_UP ` +
-            `resolution ${approvalRef} (${outcomeLabel})`
-        );
-        continue;
-      }
-      if (approval.authorityDecisionQHash && approval.authorityDecisionQHash !== decisionKey) {
-        errors.push(
-          `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${approvalRef} ` +
-            `authorityDecisionQHash mismatch against decision ${ref}`
-        );
-        continue;
-      }
-      if (approval.jobId && receipt.content.jobId && approval.jobId !== receipt.content.jobId) {
-        errors.push(
-          `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${approvalRef} jobId mismatch`
-        );
-        continue;
-      }
-      if (approval.agentId && receipt.content.agentId !== approval.agentId) {
-        errors.push(
-          `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${approvalRef} agentId mismatch`
-        );
-        continue;
-      }
-      if (approval.agentWallet && approval.agentWallet !== receiptWallet) {
-        errors.push(
-          `receipt[${receipt.index}] (${receipt.qHash}) approval resolution ${approvalRef} agentWallet mismatch`
+          `receipt[${receipt.index}] (${receipt.qHash}) references missing or invalid approval resolution`
         );
         continue;
       }

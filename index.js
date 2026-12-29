@@ -7,6 +7,7 @@ export {
   constructVerificationMessage,
   computePortableProofQHash,
   verifyPortableProofEnvelope,
+  appraiseAuthorityDecision,
   verifyAuthorityBundle,
   validateWalletAddress,
   validateUniversalAddress,
