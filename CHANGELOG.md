@@ -9,9 +9,12 @@ Product release notes: [docs.proofable.me/changelog](https://docs.proofable.me/c
 
 ## [Unreleased]
 
+## [0.1.17] - 2026-12-29
+
 ### Added
 
-- **`verifyAuthorityBundle()` verifies authority decisions and terminal job receipts offline, fail-closed.** Every terminal receipt must link to a verified `ALLOW` dispatch decision in the same bundle, or to a `STEP_UP` decision that either ended as a non-executing refusal (`cancelled` / `denied` with no result) or carries a verified approval resolution (`approvalDecisionQHash`) agreeing on `authorityDecisionQHash`, `jobId`, `agentId`, and `agentWallet`. Untrusted signers and missing signer filters fail closed.
+- **`appraiseAuthorityDecision()` evaluates Portable Proof authority decisions offline per `draft-leal-portable-proof-01`.** Keeps cryptographic validity, local dispatch disposition (`ALLOW` / `DENY` / `STEP_UP`), tool-definition binding (`definitionChanged`, approved vs dispatch digests), authority evidence state (`established` / `stale` / `unavailable` / `insufficient`), receiver appraisal verdict (`ALLOW` / `REFUSE` / `STALE` / `NOT_EVALUABLE` / `HOLD` / `INVALID`), and target effect separate. Enforces compound-fault precedence (verified denial or withdrawal outranks an evidence gap), separates recorded verdicts from effective appraisal at use time (`expiresAt` and `maxStatusAgeMs`), and checks replacement-approval supersession expiry preservation.
+- **`verifyAuthorityBundle()` verifies authority decisions and terminal job receipts offline, fail-closed.** Every terminal receipt must link to a verified `ALLOW` dispatch decision in the same bundle, or to a `STEP_UP` decision that either ended as a non-executing refusal (`cancelled` / `denied` with no result) or carries a verified approval resolution. Approval resolutions may be an explicit `agent-job-approval-decision` envelope (`approvalDecisionQHash` with `authorityDecisionQHash`, `jobId`, `agentId`, and `agentWallet`), or a protocol follow-up `agent-job-authority-decision` carrying an allowlisted `resolutionMethod` and `parentDecisionQHash` pointing to the held decision. Untrusted signers, missing signer filters, missing approval bindings, dispatcher `ALLOW` records substituted as approval resolutions, and expired approvals all fail closed.
 - **Fail-closed verification options on `verifyPortableProofEnvelope()`.** `trustedSigners`, `expectedSigner`, and `expectedDid` require the verified signer to match an authorized signer, and `requireFresh` rejects envelopes outside the freshness window. The result now reports `signerAuthorized`.
 
 ## [0.1.16] - 2026-12-19

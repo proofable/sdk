@@ -450,6 +450,54 @@
     errors: string[];
   }>;
 
+  export function appraiseAuthorityDecision(
+    envelope: Record<string, any>,
+    options?: {
+      provider?: unknown;
+      now?: number;
+      maxAgeMs?: number;
+      maxFutureMs?: number;
+      requireFresh?: boolean;
+      expectedSigner?: string;
+      expectedDid?: string;
+      trustedSigners?: string | string[];
+      requireAuthorityEvidence?: boolean;
+      requireToolDefinition?: boolean;
+      supersessionRecords?: Record<string, any>[] | Map<string, Record<string, any>>;
+    }
+  ): Promise<{
+    valid: boolean;
+    qHashValid: boolean;
+    didValid?: boolean;
+    signatureValid: boolean;
+    signerAuthorized?: boolean;
+    requiresChainState?: boolean;
+    computedQHash?: string | null;
+    signer?: string | null;
+    dispatchOutcome: string | null;
+    reason: string | null;
+    definitionCheck: {
+      status: 'unchanged' | 'changed' | 'unavailable' | 'inconsistent';
+      changed: boolean | null;
+      approvedDigest: string | null;
+      dispatchDigest: string | null;
+    };
+    appraisalTime: number;
+    recordedEvidenceState: 'established' | 'stale' | 'unavailable' | 'insufficient' | null;
+    effectiveEvidenceState: 'established' | 'stale' | 'unavailable' | 'insufficient';
+    recordedLifecycleState: 'active' | 'revoked' | 'denied' | 'expired' | 'superseded' | 'unknown';
+    effectiveLifecycleState: 'active' | 'revoked' | 'denied' | 'expired' | 'superseded' | 'unknown';
+    staleReason: 'status_observation_expired' | 'grant_expired' | null;
+    statusReadAtMs: number | null;
+    maxStatusAgeMs: number | null;
+    expiresAt: number | null;
+    supersedes: string | null;
+    findings: Array<{ check: string; state: string; result: string; detail?: string }>;
+    appraisalVerdict: 'ALLOW' | 'REFUSE' | 'STALE' | 'NOT_EVALUABLE' | 'HOLD' | 'INVALID';
+    targetEffect: 'none' | 'committed' | 'unknown';
+    errors: string[];
+  }>;
+
   export function verifyAuthorityBundle(
     envelopes: Record<string, any>[],
     options?: {
@@ -461,6 +509,7 @@
       expectedSigner?: string;
       expectedDid?: string;
       trustedSigners?: string | string[];
+      trustedApprovers?: string | string[];
       allowUntrustedSigners?: boolean;
     }
   ): Promise<{
@@ -1495,6 +1544,7 @@ declare module '@proofable/sdk/utils' {
   export function canonicalizePortableProofJson(value: unknown): string;
   export function computePortableProofQHash(envelope: Record<string, unknown>): string;
   export function verifyPortableProofEnvelope(envelope: Record<string, unknown>, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  export function appraiseAuthorityDecision(envelope: Record<string, unknown>, options?: Record<string, unknown>): Promise<Record<string, unknown>>;
   export function verifyAuthorityBundle(envelopes: Record<string, unknown>[], options?: Record<string, unknown>): Promise<Record<string, unknown>>;
   export function withRetry<T>(fn: () => Promise<T>, options?: { retries?: number; delayMs?: number; isRetryable?: (e: unknown) => boolean }): Promise<T>;
   export function delay(ms: number): Promise<void>;

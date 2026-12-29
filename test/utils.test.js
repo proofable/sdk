@@ -9,6 +9,7 @@ import {
   canonicalizePortableProofJson,
   computePortableProofQHash,
   verifyPortableProofEnvelope,
+  appraiseAuthorityDecision,
   verifyAuthorityBundle,
   validateWalletAddress,
   validateTimestamp,
@@ -478,6 +479,64 @@ describe('Utils', () => {
       expect(approvedStepUpBundle.valid).toBe(true);
       expect(approvedStepUpBundle.linkedReceiptCount).toBe(1);
 
+      // Protocol AARM R5 compatibility: approval follows up as another authority-decision
+      // record carrying parentDecisionQHash + resolutionMethod; receipt links by parent.
+      const protocolFollowUpApproval = await makeSigned(trustedWallet, {
+        kind: 'agent-job-authority-decision',
+        outcome: 'ALLOW',
+        reason: 'HUMAN_APPROVAL_GRANTED',
+        resolutionMethod: 'human_approval',
+        parentDecisionQHash: stepUpDecision.qHash,
+        jobId: 'job-proto-followup',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const protocolFollowUpReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-proto-followup',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        result: { response: 'PROTO_FOLLOWUP_OK' }
+      });
+      const protocolFollowUpBundle = await verifyAuthorityBundle(
+        [stepUpDecision, protocolFollowUpApproval, protocolFollowUpReceipt],
+        { trustedSigners: [trustedWallet.address] }
+      );
+      expect(protocolFollowUpBundle.valid).toBe(true);
+      expect(protocolFollowUpBundle.linkedReceiptCount).toBe(1);
+
+      // A normal dispatcher ALLOW (no resolutionMethod/parentDecisionQHash) must not satisfy STEP_UP.
+      const unattributedAllow = await makeSigned(trustedWallet, {
+        kind: 'agent-job-authority-decision',
+        outcome: 'ALLOW',
+        jobId: 'job-proto-followup',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const unattributedFollowUpBundle = await verifyAuthorityBundle(
+        [stepUpDecision, unattributedAllow, protocolFollowUpReceipt],
+        { trustedSigners: [trustedWallet.address] }
+      );
+      expect(unattributedFollowUpBundle.valid).toBe(false);
+
+      const mismatchedFollowUp = await makeSigned(trustedWallet, {
+        kind: 'agent-job-authority-decision',
+        outcome: 'ALLOW',
+        reason: 'HUMAN_APPROVAL_GRANTED',
+        resolutionMethod: 'human_approval',
+        parentDecisionQHash: stepUpDecision.qHash,
+        jobId: 'job-other',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111'
+      });
+      const mismatchedFollowUpBundle = await verifyAuthorityBundle(
+        [stepUpDecision, mismatchedFollowUp, protocolFollowUpReceipt],
+        { trustedSigners: [trustedWallet.address] }
+      );
+      expect(mismatchedFollowUpBundle.valid).toBe(false);
+
       const deferDecision = await makeSigned(trustedWallet, {
         kind: 'agent-job-authority-decision',
         outcome: 'DEFER',
@@ -496,6 +555,333 @@ describe('Utils', () => {
         trustedSigners: [trustedWallet.address]
       });
       expect(deferBundle.valid).toBe(false);
+
+      // Strict approval-resolution checks: dispatcher ALLOW cannot satisfy STEP_UP.
+      const allowAsApprovalReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-stepup-allow-subst',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        approvalDecisionQHash: allowDecision.qHash,
+        result: { response: 'FORGED_ALLOW_AS_APPROVAL' }
+      });
+      const allowAsApprovalBundle = await verifyAuthorityBundle(
+        [stepUpDecision, allowDecision, allowAsApprovalReceipt],
+        { trustedSigners: [trustedWallet.address] }
+      );
+      expect(allowAsApprovalBundle.valid).toBe(false);
+      expect(allowAsApprovalBundle.errors.some((e) => /missing or invalid approval resolution/i.test(e))).toBe(true);
+
+      // Omitted bindings on approval resolution must fail closed, never be skipped.
+      for (const omittedField of ['authorityDecisionQHash', 'jobId', 'agentId', 'agentWallet']) {
+        const partialContent = {
+          kind: 'agent-job-approval-decision',
+          outcome: 'ALLOW',
+          decision: 'approve',
+          jobId: `job-omit-${omittedField}`,
+          authorityDecisionQHash: stepUpDecision.qHash,
+          agentId: 'agent-1',
+          agentWallet: '0x1111111111111111111111111111111111111111'
+        };
+        delete partialContent[omittedField];
+        const partialApproval = await makeSigned(trustedWallet, partialContent);
+        const partialReceipt = await makeSigned(trustedWallet, {
+          kind: 'agent-job',
+          jobId: `job-omit-${omittedField}`,
+          status: 'completed',
+          agentId: 'agent-1',
+          agentWallet: '0x1111111111111111111111111111111111111111',
+          authorityDecisionQHash: stepUpDecision.qHash,
+          approvalDecisionQHash: partialApproval.qHash
+        });
+        const partialBundle = await verifyAuthorityBundle(
+          [stepUpDecision, partialApproval, partialReceipt],
+          { trustedSigners: [trustedWallet.address] }
+        );
+        expect(partialBundle.valid).toBe(false);
+        expect(partialBundle.errors.some((e) => new RegExp(`missing or mismatched ${omittedField}`, 'i').test(e))).toBe(true);
+      }
+
+      // Approver identity filter and approval expiry enforcement.
+      const approverWallet = '0x2222222222222222222222222222222222222222';
+      const boundedApproval = await makeSigned(trustedWallet, {
+        kind: 'agent-job-approval-decision',
+        outcome: 'ALLOW',
+        decision: 'approve',
+        decidedBy: approverWallet,
+        jobId: 'job-bounded',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        expiresAt: signedTimestamp + 60_000
+      });
+      const boundedReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-bounded',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        approvalDecisionQHash: boundedApproval.qHash
+      });
+      const approverOk = await verifyAuthorityBundle(
+        [stepUpDecision, boundedApproval, boundedReceipt],
+        { trustedSigners: [trustedWallet.address], trustedApprovers: [approverWallet] }
+      );
+      expect(approverOk.valid).toBe(true);
+
+      const approverMismatch = await verifyAuthorityBundle(
+        [stepUpDecision, boundedApproval, boundedReceipt],
+        { trustedSigners: [trustedWallet.address], trustedApprovers: ['0x3333333333333333333333333333333333333333'] }
+      );
+      expect(approverMismatch.valid).toBe(false);
+      expect(approverMismatch.errors.some((e) => /trustedApprovers/i.test(e))).toBe(true);
+
+      const expiredApproval = await makeSigned(trustedWallet, {
+        kind: 'agent-job-approval-decision',
+        outcome: 'ALLOW',
+        decision: 'approve',
+        jobId: 'job-expired-approval',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        expiresAt: signedTimestamp - 1_000
+      });
+      const expiredApprovalReceipt = await makeSigned(trustedWallet, {
+        kind: 'agent-job',
+        jobId: 'job-expired-approval',
+        status: 'completed',
+        agentId: 'agent-1',
+        agentWallet: '0x1111111111111111111111111111111111111111',
+        authorityDecisionQHash: stepUpDecision.qHash,
+        approvalDecisionQHash: expiredApproval.qHash
+      });
+      const expiredApprovalBundle = await verifyAuthorityBundle(
+        [stepUpDecision, expiredApproval, expiredApprovalReceipt],
+        { trustedSigners: [trustedWallet.address] }
+      );
+      expect(expiredApprovalBundle.valid).toBe(false);
+      expect(expiredApprovalBundle.errors.some((e) => /expired before terminal receipt/i.test(e))).toBe(true);
+    });
+
+    it('appraiseAuthorityDecision separates signature, evidence state, definition change, dispatch outcome, and appraisal verdict', async () => {
+      const wallet = Wallet.createRandom();
+      const noonUtc = Date.UTC(2026, 11, 29, 12, 0, 0);
+      const t1155 = Date.UTC(2026, 11, 29, 11, 55, 0);
+      const t1156 = Date.UTC(2026, 11, 29, 11, 56, 0);
+      const t1201 = Date.UTC(2026, 11, 29, 12, 1, 0);
+
+      const signAt = async (contentObj, ts) => {
+        const env = {
+          did: deriveDid(wallet.address, 8453),
+          walletAddress: wallet.address.toLowerCase(),
+          verifierIds: ['ownership-basic'],
+          data: { content: JSON.stringify(contentObj) },
+          signedTimestamp: ts,
+          chainId: 8453,
+          signatureMethod: 'eip191'
+        };
+        env.qHash = computePortableProofQHash(env);
+        env.signature = await wallet.signMessage(constructVerificationMessage(env));
+        return env;
+      };
+
+      const approvedDef = 'cd9125a706d59dd38478f34733d7077774400e75efa17caf37f8c614c53d4c16';
+      const caseADef = 'dde3ebd55b326600c7ddffb7955eccba6e71c56f82982cfb98d16e93de1994f7';
+      const caseBDef = '9f6fa680e9c8f6494bbb5736bcd2388ba7e1988dadee9ac0a8b63f205b79d1cf';
+
+      // 1. Must-fail vector: valid signature, unobserved authority -> NOT_EVALUABLE (never ALLOW or REFUSE).
+      const unobservedEnv = await signAt({
+        kind: 'agent-job-authority-decision',
+        outcome: 'DENY',
+        evidenceState: 'unavailable',
+        lifecycleState: 'unknown',
+        reason: 'AUTHORITY_STATUS_UNAVAILABLE',
+        statusReadAtMs: null,
+        maxStatusAgeMs: 60_000,
+        effect: 'none'
+      }, t1155);
+      const unobservedRes = await appraiseAuthorityDecision(unobservedEnv, {
+        now: t1155,
+        trustedSigners: [wallet.address]
+      });
+      expect(unobservedRes.valid).toBe(true);
+      expect(unobservedRes.signatureValid).toBe(true);
+      expect(unobservedRes.dispatchOutcome).toBe('DENY');
+      expect(unobservedRes.effectiveEvidenceState).toBe('unavailable');
+      expect(unobservedRes.appraisalVerdict).toBe('NOT_EVALUABLE');
+
+      // 2. Must-fail vector: valid signature, stale status observation -> STALE (status_observation_expired).
+      const staleEnv = await signAt({
+        kind: 'agent-job-authority-decision',
+        outcome: 'DENY',
+        evidenceState: 'stale',
+        lifecycleState: 'unknown',
+        reason: 'AUTHORITY_STATUS_STALE',
+        statusReadAtMs: t1155 - 180_000,
+        maxStatusAgeMs: 60_000,
+        effect: 'none'
+      }, t1155);
+      const staleRes = await appraiseAuthorityDecision(staleEnv, {
+        now: t1155,
+        trustedSigners: [wallet.address]
+      });
+      expect(staleRes.valid).toBe(true);
+      expect(staleRes.dispatchOutcome).toBe('DENY');
+      expect(staleRes.appraisalVerdict).toBe('STALE');
+      expect(staleRes.staleReason).toBe('status_observation_expired');
+
+      // 3. Compound fault: verified revocation outranks unrelated unavailable check, preserving both findings.
+      const compoundEnv = await signAt({
+        kind: 'agent-job-authority-decision',
+        outcome: 'DENY',
+        evidenceState: 'established',
+        lifecycleState: 'revoked',
+        reason: 'DELEGATION_REVOKED',
+        statusReadAtMs: t1155 - 1_000,
+        maxStatusAgeMs: 60_000,
+        evidenceChecks: [
+          { check: 'delegation-status', state: 'established', result: 'revoked' },
+          { check: 'secondary-policy-source', state: 'unavailable', result: 'unknown' }
+        ],
+        effect: 'none'
+      }, t1155);
+      const compoundRes = await appraiseAuthorityDecision(compoundEnv, {
+        now: t1155,
+        trustedSigners: [wallet.address]
+      });
+      expect(compoundRes.valid).toBe(true);
+      expect(compoundRes.appraisalVerdict).toBe('REFUSE');
+      expect(compoundRes.findings.some((f) => f.check === 'delegation-status' && f.result === 'revoked')).toBe(true);
+      expect(compoundRes.findings.some((f) => f.check === 'secondary-policy-source' && f.state === 'unavailable')).toBe(true);
+
+      // 4. Tool definition change: same finding (definitionChanged: true) across DENY and STEP_UP policies.
+      const caseADenyEnv = await signAt({
+        kind: 'agent-job-authority-decision',
+        outcome: 'DENY',
+        reason: 'TOOL_DEFINITION_DIGEST_MISMATCH',
+        definitionDigestAtApproval: approvedDef,
+        definitionDigestAtDispatch: caseADef,
+        definitionChanged: true,
+        evidenceState: 'established',
+        lifecycleState: 'active',
+        statusReadAtMs: t1155,
+        maxStatusAgeMs: 60_000,
+        effect: 'none'
+      }, t1155);
+      const caseAHoldEnv = await signAt({
+        kind: 'agent-job-authority-decision',
+        outcome: 'STEP_UP',
+        reason: 'TOOL_DEFINITION_CHANGED_REVIEW_REQUIRED',
+        definitionDigestAtApproval: approvedDef,
+        definitionDigestAtDispatch: caseADef,
+        definitionChanged: true,
+        evidenceState: 'established',
+        lifecycleState: 'active',
+        statusReadAtMs: t1155,
+        maxStatusAgeMs: 60_000,
+        effect: 'none'
+      }, t1155);
+      const caseADenyRes = await appraiseAuthorityDecision(caseADenyEnv, {
+        now: t1155,
+        trustedSigners: [wallet.address]
+      });
+      const caseAHoldRes = await appraiseAuthorityDecision(caseAHoldEnv, {
+        now: t1155,
+        trustedSigners: [wallet.address]
+      });
+      expect(caseADenyRes.definitionCheck).toMatchObject({ status: 'changed', changed: true });
+      expect(caseAHoldRes.definitionCheck).toMatchObject({ status: 'changed', changed: true });
+      expect(caseADenyRes.dispatchOutcome).toBe('DENY');
+      expect(caseADenyRes.appraisalVerdict).toBe('REFUSE');
+      expect(caseAHoldRes.dispatchOutcome).toBe('STEP_UP');
+      expect(caseAHoldRes.appraisalVerdict).toBe('HOLD');
+
+      // 5. Contradiction between declared definitionChanged and digests fails closed as INVALID.
+      const inconsistentEnv = await signAt({
+        kind: 'agent-job-authority-decision',
+        outcome: 'ALLOW',
+        definitionDigestAtApproval: approvedDef,
+        definitionDigestAtDispatch: caseBDef,
+        definitionChanged: false,
+        evidenceState: 'established',
+        lifecycleState: 'active',
+        statusReadAtMs: t1155,
+        maxStatusAgeMs: 60_000
+      }, t1155);
+      const inconsistentRes = await appraiseAuthorityDecision(inconsistentEnv, {
+        now: t1155,
+        trustedSigners: [wallet.address]
+      });
+      expect(inconsistentRes.valid).toBe(false);
+      expect(inconsistentRes.appraisalVerdict).toBe('INVALID');
+
+      // 6. Replacement approval at 11:55 keeping 12:00 expiry: ALLOW at 11:56, effective STALE at 12:01 without re-signing.
+      const originalApproval = await signAt({
+        kind: 'agent-job-approval-decision',
+        decision: 'approve',
+        definitionDigestAtApproval: approvedDef,
+        expiresAt: noonUtc
+      }, Date.UTC(2026, 11, 29, 11, 0, 0));
+      const renewedDecision = await signAt({
+        kind: 'agent-job-authority-decision',
+        outcome: 'ALLOW',
+        supersedes: originalApproval.qHash,
+        renewalType: 'correction',
+        definitionDigestAtApproval: caseADef,
+        definitionDigestAtDispatch: caseADef,
+        definitionChanged: false,
+        evidenceState: 'established',
+        lifecycleState: 'active',
+        statusReadAtMs: t1156 - 2_000,
+        maxStatusAgeMs: 60_000,
+        grant: { expiresAt: noonUtc },
+        effect: 'unknown'
+      }, t1156);
+      const at1156 = await appraiseAuthorityDecision(renewedDecision, {
+        now: t1156,
+        trustedSigners: [wallet.address],
+        supersessionRecords: [originalApproval]
+      });
+      expect(at1156.valid).toBe(true);
+      expect(at1156.appraisalVerdict).toBe('ALLOW');
+      expect(at1156.targetEffect).toBe('unknown');
+
+      const at1201 = await appraiseAuthorityDecision(renewedDecision, {
+        now: t1201,
+        trustedSigners: [wallet.address],
+        supersessionRecords: [originalApproval]
+      });
+      expect(at1201.valid).toBe(true);
+      expect(at1201.dispatchOutcome).toBe('ALLOW');
+      expect(at1201.effectiveLifecycleState).toBe('expired');
+      expect(at1201.staleReason).toBe('grant_expired');
+      expect(at1201.appraisalVerdict).toBe('STALE');
+
+      // Correction extending original expiry fails closed as INVALID.
+      const extendedCorrection = await signAt({
+        kind: 'agent-job-authority-decision',
+        outcome: 'ALLOW',
+        supersedes: originalApproval.qHash,
+        renewalType: 'correction',
+        definitionDigestAtApproval: caseADef,
+        definitionDigestAtDispatch: caseADef,
+        definitionChanged: false,
+        evidenceState: 'established',
+        lifecycleState: 'active',
+        statusReadAtMs: t1156 - 2_000,
+        maxStatusAgeMs: 60_000,
+        grant: { expiresAt: noonUtc + 300_000 }
+      }, t1156);
+      const extendedRes = await appraiseAuthorityDecision(extendedCorrection, {
+        now: t1156,
+        trustedSigners: [wallet.address],
+        supersessionRecords: [originalApproval]
+      });
+      expect(extendedRes.valid).toBe(false);
+      expect(extendedRes.appraisalVerdict).toBe('INVALID');
     });
   });
 
