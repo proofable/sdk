@@ -238,7 +238,8 @@ The `@proofable/sdk` package continues the line published as `@neus/sdk`. The no
 | [1.1.0](https://www.npmjs.com/package/@neus/sdk/v/1.1.0) | 2026-05-26 | First public SDK release on npm: OAuth-first setup, the CLI, public MCP tools including encrypted Vault secrets, and the Claude Code plugin with the trust workflow skill. |
 | [1.0.12](https://www.npmjs.com/package/@neus/sdk/v/1.0.12) | 2026-05-26 | First `@neus/sdk` release with the hosted MCP CLI (`neus setup`, `neus auth`, import/export) and the OAuth browser flow. |
 
-[Unreleased]: https://github.com/proofable/sdk/compare/v0.1.16...HEAD
+[Unreleased]: https://github.com/proofable/sdk/compare/v0.1.17...HEAD
+[0.1.17]: https://github.com/proofable/sdk/compare/v0.1.16...v0.1.17
 [0.1.16]: https://github.com/proofable/sdk/compare/v0.1.15...v0.1.16
 [0.1.15]: https://github.com/proofable/sdk/compare/v0.1.14...v0.1.15
 [0.1.14]: https://github.com/proofable/sdk/compare/v0.1.13...v0.1.14
